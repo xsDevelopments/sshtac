@@ -18,7 +18,7 @@ sshtac user@your-server                               # or just `sshtac` for a l
 
 Upgrade with `pipx upgrade sshtac` (it picks up each new release). No pipx? `sudo apt install pipx`
 or `brew install pipx`, then `pipx ensurepath`. Without git, install a release's wheel instead:
-`pipx install https://github.com/xsDevelopments/sshtac/releases/download/v0.2.1/sshtac-0.2.1-py3-none-any.whl`.
+`pipx install https://github.com/xsDevelopments/sshtac/releases/download/v0.3.0/sshtac-0.3.0-py3-none-any.whl`.
 
 From source (for development):
 
@@ -64,7 +64,7 @@ Chat commands: `/help`, `/status`, `/sent` (exactly what was last sent to the AI
 (start the next F7 capture from here), `/detach`, `/quit`. `/status` also shows the version, the
 auto mode state and how copies reach your clipboard.
 
-The bottom-left corner shows the version (e.g. `sshtac 0.2.1 · sshtac-local`); `sshtac --version` prints
+The bottom-left corner shows the version (e.g. `sshtac 0.3.0 · sshtac-local`); `sshtac --version` prints
 it too, and every audit log records it.
 
 **Naming the AI.** `sshtac --name "HAL (Host Automation & Logging)" user@host` labels the chat pane
