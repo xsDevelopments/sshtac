@@ -50,16 +50,28 @@ come back). The bottom line of the screen always shows the keys.
 | Paste several lines into the chat | Just paste: they're held as one message (`...>` prompt) until you press Enter, so you can add a question first |
 | Send output *with* a comment or question | Type it at `you>` without pressing Enter, then **F7** (or **F9**): it goes along with the output |
 | Run the proposed command | **F8** (destructive ones ask you to type `yes`) |
+| Run it and let the AI carry on | **Shift+F8**: up to 3 commands in a row, stopping at anything risky (see [Auto mode](#auto-mode)) |
 | Reject it | **F12** |
 | Change it first | **F3** opens it in `$EDITOR` |
 | Jump between shell and chat | **Shift+Tab** |
 | Copy to your clipboard | Drag over text (copies on release); **Shift+F4** copies the AI's last reply; **Shift+F5** copies the shell output since your last command (without sending it) |
+| Paste the last copy | Click where it should go, then **Shift+F6** (works without the system clipboard) |
 | Scroll a pane | Mouse wheel; **q** goes back to live |
 | Leave it running / come back | `/detach` or **Ctrl+B** then **d**; then `sshtac` |
 | End everything | `/quit` in the chat (asks to confirm), or `sshtac stop` from another terminal |
 
 Chat commands: `/help`, `/status`, `/sent` (exactly what was last sent to the AI), `/mark`
-(start the next F7 capture from here), `/detach`, `/quit`.
+(start the next F7 capture from here), `/detach`, `/quit`. `/status` also shows the version, the
+auto mode state and how copies reach your clipboard.
+
+The bottom-left corner shows the version (e.g. `sshtac 0.2.1 · sshtac-local`); `sshtac --version` prints
+it too, and every audit log records it.
+
+**Naming the AI.** `sshtac --name "HAL (Host Automation & Logging)" user@host` labels the chat pane
+`HAL (Host Automation & Logging) — type here` instead of `AI CHAT`, prefixes its replies with
+`HAL>`, and tells the AI its name. `--name` goes before the ssh arguments. Set a default with
+`name = "..."` under `[ai]` in the config. Running `sshtac --name ...` again relabels a running
+session.
 
 ## How a command gets approved
 
@@ -92,6 +104,37 @@ Values stay in memory and are redacted from everything sent to the AI afterwards
 
 Approved commands are pasted with tmux's bracketed paste, and Enter is sent separately. The
 command line becomes the start of the next F7 capture.
+
+### Auto mode
+
+Approving and pressing F7 for every step is slow when the AI is just looking around. **Shift+F8**
+approves the proposed command as F8 would, then lets the AI carry on: sshtac waits for your shell
+prompt to come back, sends the output to the AI, shows the next command in the execute pane with a
+countdown (3 seconds), and runs it. It does this for up to 3 commands in all, then sends the last
+output and stops.
+
+It stops early, leaving the next command waiting for your key press, when that command:
+
+- is rated **destructive** or **blocked** (by sshtac or by the AI), or anything above `max_risk`;
+- has **placeholders**, or the AI says it is **not reversible** or suspects **injection**;
+- is multi-line, has odd characters, or you edited it.
+
+It also stops when the AI proposes nothing more, the command doesn't finish (no prompt after 20
+seconds of silence, or still running after 5 minutes), a full-screen program opens, or you do
+anything yourself: **F12** (reject) during a countdown, F3, F7, F9 or typing in the chat. F8 during
+a countdown runs that command straight away. The chat pane says why each run stopped, and the
+audit log marks automatic approvals (`"auto": true`) with `auto_start` and `auto_stop` events.
+
+```toml
+[auto]
+steps = 3              # commands per Shift+F8, the one you approve included (1-10)
+max_risk = "mutating"  # or "read_only": only commands sshtac knows are read-only run by themselves
+delay = 3.0            # seconds each next command is shown before it runs
+timeout = 300.0        # give up waiting for a command after this long
+```
+
+The first command is yours (destructive ones still need `yes`); the following ones are checked
+twice, by the chat pane before the countdown and by the execute pane again just before pasting.
 
 ## What gets sent to the AI
 
@@ -164,7 +207,10 @@ during the session are listed too, so you can confirm a policy fix. Neither comm
 
 - **Local only.** sshtac, your API key and the logs stay on your machine. SSH runs inside the left
   pane; nothing is installed or run on the server except commands you approve.
-- **No auto-execution.** Every command needs your key press, and destructive ones your typed `yes`.
+- **Nothing runs without you starting it.** Every command needs your key press, and destructive
+  ones your typed `yes`. The one exception is [auto mode](#auto-mode), which you start per command
+  with Shift+F8: it runs at most a few more commands, each shown first, never destructive or blocked
+  ones, and any key of yours stops it.
 - **The AI holds no credentials.** It never connects anywhere and never sees secret values.
 - **Terminal output is untrusted.** It is redacted, delimited, and the local policy check gates
   every command regardless of the AI's label.
@@ -217,6 +263,8 @@ edit = "F3"
 focus_toggle = "BTab"     # Shift+Tab (tmux calls it BTab; "S-Tab" is accepted too)
 copy_reply = "S-F4"
 copy_output = "S-F5"
+paste = "S-F6"
+approve_auto = "S-F8"
 ```
 
 Use tmux key names: function keys `F1`–`F24`, optionally with modifiers (`S-F7`, `M-F7`, `C-F7`),
@@ -270,11 +318,18 @@ proposed command, if any); **Shift+F5** copies the shell output since your last 
 sending it to the AI. The chat pane confirms each copy. There is no copy key to press: the
 selection is already on the clipboard when you let go of the button.
 
-To paste, click in the pane where the text should go (the shell or the chat), then use your
-terminal's usual keys (e.g. Ctrl+Shift+V), or **Ctrl+B** then **]** for tmux's own buffer. The
-click matters: a pane with a highlighted selection, or one you've scrolled back in, is in tmux's
-copy mode, which drops pasted text. A click without dragging leaves copy mode and clears the
-highlight.
+To paste inside sshtac, click in the pane where the text should go (the shell or the chat), then
+press **Shift+F6**. It pastes the last copy (a drag, Shift+F4 or Shift+F5) straight from tmux, so
+it works whatever your terminal or clipboard does; a middle click pastes it too. Your terminal's
+own paste (e.g. Ctrl+Shift+V) pastes the system clipboard instead. The click matters for that one:
+a pane with a highlighted selection, or one you've scrolled back in, is in tmux's copy mode, which
+drops pasted text. A click without dragging leaves copy mode and clears the highlight (Shift+F6
+leaves it by itself).
+
+If copies don't reach other programs, check `/status` in the chat: `clipboard=…xclip…` means the
+tool is used, `OSC 52 only` means your terminal must support OSC 52. The tool needs sshtac to run
+on the desktop you're looking at (the `DISPLAY` it was started with); when sshtac runs on a server
+you SSH into, only OSC 52 can reach your clipboard.
 
 How the text reaches your clipboard (`[tmux] clipboard` in the config):
 
@@ -297,6 +352,8 @@ unzooms).
 ```
 sshtac [ssh args...]        start, or reattach to, a session (no args: a local shell)
 sshtac -- <ssh args...>     the same, when the host is named like a sshtac command (e.g. "config")
+sshtac --name NAME [...]    name the AI (shown on the chat pane), e.g. --name "HAL"
+sshtac --version            print the version
 sshtac stop [--session S]   end a session
 sshtac config [--init | --example]
 sshtac report [LOG | --latest] [--full] [-o FILE]   Markdown report of a session's audit log

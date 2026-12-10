@@ -309,7 +309,8 @@ def _activity(events: list[dict[str, Any]], props: dict[str, Proposal]) -> str:
 def _event(e: dict[str, Any], props: dict[str, Proposal], full: bool, tz: tzinfo | None) -> list[str]:
     kind = e["event"]
     if kind == "session_start":
-        return [f"Session started: {code(str(e.get('target', '')))}, model {prose(str(e.get('model', '')))}"]
+        version = f", sshtac {prose(str(e['version']))}" if e.get("version") else ""
+        return [f"Session started: {code(str(e.get('target', '')))}, model {prose(str(e.get('model', '')))}{version}"]
     if kind == "session_end":
         return ["Session ended"]
     if kind == "quit":
@@ -360,6 +361,14 @@ def _event(e: dict[str, Any], props: dict[str, Proposal], full: bool, tz: tzinfo
     if kind == "block":
         reasons = [prose(r) for r in e.get("reasons") or [] if isinstance(r, str)]
         return [f"Approval blocked by the local policy: {'; '.join(reasons) or 'no reason recorded'}"]
+    if kind == "approved" and e.get("auto"):
+        return [f"**Approved automatically** (auto mode) and pasted into the shell ({_risk(e.get('effective_risk'))})"]
+    if kind == "auto_start":
+        return [f"You started auto mode: up to {prose(str(e.get('steps', '?')))} commands, "
+                f"none riskier than {prose(str(e.get('max_risk', '?')))}"]
+    if kind == "auto_stop":
+        return [f"Auto mode ended after {prose(str(e.get('commands', '?')))} command(s): "
+                f"{prose(str(e.get('reason', '')))}"]
     if kind == "approved":
         if e.get("edited"):
             line = [f"**Approved** after your edit and pasted into the shell: {code(str(e.get('command', '')))}"

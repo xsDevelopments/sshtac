@@ -68,6 +68,24 @@ def assess(command: str, model_label: str, classifier: policy.Classifier) -> Ass
     return Assessment(local, model, eff, chars, blockers)
 
 
+def auto_blockers(p: dict[str, Any], a: Assessment, max_risk: Risk) -> list[str]:
+    """Why proposal `p` (assessed as `a`) can't run in auto mode, without a
+    key press. Empty means it may. Shared by the core (to decide whether to
+    count down) and the executor (which checks again before pasting)."""
+    why = list(a.blockers)
+    if a.effective > max_risk:
+        why.append(f"sshtac rates it {a.effective.label}")
+    if placeholders.names(p["command"]):
+        why.append("it needs values from you")
+    if p.get("injection_suspected"):
+        why.append("the AI suspects an injection attempt")
+    if not p.get("reversible"):
+        why.append("the AI says it isn't reversible")
+    if a.chars.non_ascii:
+        why.append("it contains non-ASCII characters")
+    return why
+
+
 class Cancelled(Exception):
     pass
 
@@ -221,7 +239,7 @@ class Executor:
 
     # ---------------------------------------------------------------- actions
 
-    def on_proposal(self, p: Any) -> None:
+    def on_proposal(self, p: Any, auto: Any = None) -> None:
         if not isinstance(p, dict) or not isinstance(p.get("command"), str) or not isinstance(p.get("id"), str):
             self.say("ignored a malformed proposal", "red")
             return
@@ -229,6 +247,30 @@ class Executor:
         self.original_command = p["command"]
         self.edited = False
         self.render(self.proposal)
+        if isinstance(auto, dict):
+            k = self.cfg.live_key_labels(self.tmux)
+            self.say(
+                f"AUTO step {auto.get('step')}/{auto.get('total')}: runs in {auto.get('delay')}s "
+                f"unless you press {k['reject']} ({k['approve']} runs it now)",
+                "boldyellow",
+            )
+
+    def on_auto_approve(self, ev: dict[str, Any]) -> None:
+        """The core's countdown ran out. Check again here, where the paste
+        happens: auto mode never runs what would need a person."""
+        p = self.proposal
+        if not p or p["id"] != ev.get("id"):
+            return  # approved, rejected or replaced in the meantime
+        a = assess(p["command"], p.get("risk", ""), self.classifier)
+        why = auto_blockers(p, a, Risk.from_label(self.cfg.raw["auto"]["max_risk"]))
+        if self.edited:
+            why.append("you edited it")
+        if why:
+            self.render(p)
+            self.say("auto-run stopped: " + "; ".join(why), "yellow")
+            self.request({"cmd": "auto_stop", "reason": why[0]})
+            return
+        self.on_approve(auto=True)
 
     def on_reject(self) -> None:
         if not self.proposal:
@@ -296,7 +338,7 @@ class Executor:
         new = new.strip()
         return new or None
 
-    def on_approve(self) -> None:
+    def on_approve(self, auto: bool = False) -> None:
         p = self.proposal
         if not p:
             self.say("nothing to approve", "dim")
@@ -363,7 +405,7 @@ class Executor:
         self.focus_shell()
         self.report(
             "approved", command=cmd, edited=self.edited, placeholders=names, prefixed_space=prefixed,
-            local_risk=a.local.risk.label, effective=a.effective.label,
+            local_risk=a.local.risk.label, effective=a.effective.label, auto=auto,
         )
         self.proposal = None
         self.idle(f"Ran: {charsafe.visible(cmd)}\nNo pending command.")
@@ -428,7 +470,9 @@ class Executor:
             while (ev := events.get()) is not None:
                 kind = ev.get("event")
                 if kind == "proposal":
-                    self.on_proposal(ev.get("proposal"))
+                    self.on_proposal(ev.get("proposal"), ev.get("auto"))
+                elif kind == "approve" and ev.get("auto"):
+                    self.on_auto_approve(ev)
                 elif kind in handlers:
                     handlers[kind]()
             self.say("core disconnected", "red")

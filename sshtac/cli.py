@@ -2,6 +2,8 @@
 
     sshtac [ssh args...]          start or attach (no args: a local shell)
     sshtac -- <ssh args...>       same, when the host is named like a subcommand
+    sshtac --name NAME [...]      call the AI NAME, e.g. --name "HAL (Host Automation & Logging)"
+    sshtac --version              show the version
     sshtac stop [--session S]     end a sshtac session
     sshtac config                 show which config file is used, and check it
     sshtac config --init          create ~/.config/sshtac/config.toml from the example
@@ -17,7 +19,7 @@ Internal (used by panes and key bindings):
     sshtac core|exec --session S
     sshtac send --selection|--results --session S
     sshtac copy --reply|--output --session S
-    sshtac approve|reject|edit --session S
+    sshtac approve [--auto]|reject|edit --session S
     sshtac _ssh | _shell
 """
 
@@ -51,7 +53,10 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--reply", action="store_true")
     g.add_argument("--output", action="store_true")
     c.add_argument("--session")
-    for name in ("approve", "reject", "edit", "mark", "stop"):
+    a = sub.add_parser("approve")
+    a.add_argument("--session")
+    a.add_argument("--auto", action="store_true")
+    for name in ("reject", "edit", "mark", "stop"):
         sub.add_parser(name).add_argument("--session")
     c = sub.add_parser("config")
     g = c.add_mutually_exclusive_group()
@@ -119,6 +124,8 @@ def _client(args, cfg) -> int:
             msg = {"cmd": "send", "source": "results_buffer"}
     elif args.cmd == "copy":
         msg = {"cmd": "copy", "what": "reply" if args.reply else "output"}
+    elif args.cmd == "approve" and args.auto:
+        msg = {"cmd": "approve", "auto": True}
     else:
         msg = {"cmd": args.cmd}
     try:
@@ -199,6 +206,7 @@ def _config_cmd(args) -> int:
         print(f"sshtac: config error: {e}", file=sys.stderr)
         return 1
     k = cfg.keys
+    print(f"sshtac {__version__}")
     print(f"model: {cfg.model}   effort: {cfg.ai['effort']}   tmux server: -L {cfg.tmux_socket}")
     print("keys:  " + "  ".join(
         f"{name}={key}" + (f" ({config.key_label(key)})" if config.key_label(key) != key else "")
@@ -253,6 +261,20 @@ def _review_cmd(args) -> int:
     return 0
 
 
+def take_name(argv: list[str]) -> tuple[str | None, list[str]]:
+    """Leading --name NAME / --name=NAME, before any ssh argument. Anything
+    after the first other argument belongs to ssh and is left alone."""
+    name = None
+    while argv and (argv[0] == "--name" or argv[0].startswith("--name=")):
+        if argv[0] == "--name":
+            if len(argv) < 2:
+                raise SystemExit("sshtac: --name needs a value")
+            name, argv = argv[1], argv[2:]
+        else:
+            name, argv = argv[0].partition("=")[2], argv[1:]
+    return name, argv
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] in (["-h"], ["--help"]):
@@ -266,14 +288,17 @@ def main(argv: list[str] | None = None) -> int:
     if first == "--socket" and len(argv) > 2:
         first = argv[2]
     if first not in INTERNAL:
+        agent_name, argv = take_name(argv)
         ssh_args = argv[1:] if argv[:1] == ["--"] else argv
-        from sshtac.config import ConfigError, load
+        from sshtac.config import ConfigError, check_name, load
         from sshtac.launcher import launch
         from sshtac.runtime import RuntimeDirError
         from sshtac.tmuxctl import TmuxError
 
         try:
-            launch(ssh_args, load(), prompt_for_key=True)
+            if agent_name is not None:
+                agent_name = check_name(agent_name)
+            launch(ssh_args, load(), prompt_for_key=True, agent_name=agent_name)
         except (ConfigError, RuntimeDirError, TmuxError) as e:
             print(f"sshtac: {e}", file=sys.stderr)
             return 1

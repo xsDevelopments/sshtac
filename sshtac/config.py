@@ -31,6 +31,10 @@ DEFAULTS: dict[str, Any] = {
         # The model's reasoning summary in the chat pane: "auto" shows it when
         # the reply has no visible text, "always", or "never" (not requested).
         "show_reasoning": "auto",
+        # What the chat pane is called (its border label and the reply prefix),
+        # e.g. "HAL (Host Automation & Logging)". Empty: "AI CHAT". Also
+        # settable per run: sshtac --name "..." [ssh args...]
+        "name": "",
     },
     "tmux": {
         # sshtac runs its own tmux server (`tmux -L sshtac`) so its key bindings and
@@ -58,6 +62,20 @@ DEFAULTS: dict[str, Any] = {
         "focus_toggle": "BTab",  # Shift+Tab: jump between the shell and the chat
         "copy_reply": "S-F4",  # copy the AI's last reply to the clipboard
         "copy_output": "S-F5",  # copy shell output since your last command (not sent)
+        "paste": "S-F6",  # paste the last copy into the pane you clicked
+        "approve_auto": "S-F8",  # approve, then let the AI continue (see [auto])
+    },
+    "auto": {
+        # approve_auto runs up to this many commands in a row, the one you
+        # approve included. It stops early at anything that needs you.
+        "steps": 3,
+        # The riskiest command that may run without a key press: "mutating"
+        # or "read_only". Destructive and blocked commands always stop it.
+        "max_risk": "mutating",
+        # Seconds each next command is shown before it runs (reject stops it).
+        "delay": 3.0,
+        # Stop waiting for a command to finish after this many seconds.
+        "timeout": 300.0,
     },
     "policy": {
         # Extra regexes (case-insensitive) over the command's token skeleton.
@@ -94,6 +112,16 @@ def key_label(key: str) -> str:
         return KEY_LABELS[key]
     return re.sub(r"^S-(F\d+)$", r"Shift+\1", key)
 EXAMPLE = Path(__file__).with_name("config.example.toml")
+MAX_NAME = 40
+DEFAULT_NAME = "AI CHAT"
+
+
+def check_name(name: str) -> str:
+    """An agent name from --name or the config, stripped. Raises ConfigError."""
+    name = name.strip()
+    if not name or len(name) > MAX_NAME or not name.isprintable():
+        raise ConfigError(f"the agent name must be 1-{MAX_NAME} printable characters")
+    return name
 _SOCKET_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -220,6 +248,15 @@ def from_dict(data: dict[str, Any]) -> Config:
         raise ConfigError('ai.show_reasoning must be "auto", "always" or "never"')
     if ai["fallbacks"] not in ("default", "off"):
         raise ConfigError('ai.fallbacks must be "default" or "off"')
+    if ai["name"] and (len(ai["name"]) > MAX_NAME or not ai["name"].isprintable()):
+        raise ConfigError(f"ai.name must be at most {MAX_NAME} printable characters")
+    auto = data["auto"]
+    if not 1 <= auto["steps"] <= 10:
+        raise ConfigError("auto.steps must be between 1 and 10")
+    if auto["max_risk"] not in ("read_only", "mutating"):
+        raise ConfigError('auto.max_risk must be "read_only" or "mutating"')
+    if not 0 <= auto["delay"] <= 60 or auto["timeout"] < 5:
+        raise ConfigError("auto.delay must be 0-60 seconds and auto.timeout at least 5")
     if data["capture"]["max_chars"] < 500:
         raise ConfigError("capture.max_chars must be at least 500")
     cfg = Config(

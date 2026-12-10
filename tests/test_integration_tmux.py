@@ -14,8 +14,8 @@ import time
 import unittest
 from pathlib import Path
 
-from sshtac import config, runtime
-from sshtac.launcher import _reconnect_banner, attach_argv, launch, tac_env
+from sshtac import __version__, config, runtime
+from sshtac.launcher import _reconnect_banner, attach_argv, decorate_session, launch, tac_env
 from sshtac.tmuxctl import Tmux
 
 SOCKET = f"sshtac-test-{os.getpid()}"
@@ -67,7 +67,7 @@ class TestEndToEnd(unittest.TestCase):
         # every sshtac process here (CLI, core) use the same setting.
         cls.clip = Path(cls.state.name, "clipboard.txt")
         conf = Path(cls.state.name, "config.toml")
-        conf.write_text(f"[tmux]\nclipboard = \"cat > '{cls.clip}'\"\n")
+        conf.write_text(f"[tmux]\nclipboard = \"cat > '{cls.clip}'\"\n[auto]\ndelay = 2.0\n")
         os.environ["SSHTAC_CONFIG"] = str(conf)
         cls.cfg = config.load()
         clean_shell = ["env", "-i", "PATH=/usr/bin:/bin", "TERM=tmux-256color", "PS1=t$ ",
@@ -240,6 +240,21 @@ class TestEndToEnd(unittest.TestCase):
         self.propose("echo relabel-back")
         self.assertTrue(wait_for(lambda: "F8 approve" in self.pane(self.exec_)), self.pane(self.exec_))
         sshtac("reject", "--session", SESSION)
+
+    def test_1h_version_name_and_paste_key(self):
+        self.assertIn(__version__, tmux("show-options", "-gv", "status-left"))
+        self.assertIn("paste-buffer -p", tmux("list-keys", "-T", "root", "S-F6"))
+        self.assertIn("approve --auto", tmux("list-keys", "-T", "root", "S-F8"))
+        try:
+            launch([], self.cfg, attach=False, agent_name="HAL #9 (Host Automation)")
+            role = tmux("display-message", "-p", "-t", self.chat, "#{@sshtac_role}").strip()
+            self.assertTrue(role.startswith("HAL ##9 (Host Automation)"), role)  # '#' drawn literally
+            tmux("send-keys", "-t", self.chat, "-l", "hello there")
+            tmux("send-keys", "-t", self.chat, "Enter")
+            self.assertTrue(wait_for(lambda: "HAL #9>" in self.chat_text()), self.chat_text())
+        finally:
+            tmux("set-option", "-u", "-t", f"={SESSION}:", "@sshtac_agent_name")
+            decorate_session(Tmux(SOCKET), SESSION)
 
     def test_1d_failed_creation_leaves_nothing_to_attach_to(self):
         from unittest import mock
@@ -490,6 +505,38 @@ class TestEndToEnd(unittest.TestCase):
         sshtac("approve", "--session", SESSION)
         self.assertTrue(wait_for(lambda: "edited-ok-2" in self.pane(self.shell)))
         self.assertTrue(wait_for(lambda: "[approved after edit] echo edited-ok" in self.chat_text()))
+
+    def shell_lines(self) -> list[str]:
+        return [line.strip() for line in self.pane(self.shell).splitlines()]
+
+    def test_8d1_auto_runs_the_next_safe_command_then_stops(self):
+        self.propose("printf 'FAKE_PROPOSE echo auto-%s\\n' two")
+        self.assertEqual(sshtac("approve", "--auto", "--session", SESSION).returncode, 0)
+        # The output goes to the AI by itself; its next command runs after the delay.
+        self.assertTrue(wait_for(lambda: "[auto] step 2/3" in self.chat_text(), timeout=15), self.chat_text())
+        self.assertTrue(wait_for(lambda: "auto-two" in self.shell_lines(), timeout=15), self.pane(self.shell))
+        self.assertTrue(wait_for(lambda: "[auto] stopped: the AI didn't propose a next command" in self.chat_text(),
+                                 timeout=15), self.chat_text())
+        auto = [e for e in self.audit_events() if e["event"] == "approved" and e.get("auto")]
+        self.assertEqual([e["command"] for e in auto], ["echo auto-two"])
+
+    def test_8d2_auto_stops_before_a_destructive_command(self):
+        self.propose("printf 'FAKE_PROPOSE rm -rf /tmp/sshtac-auto-%s\\n' gone")
+        sshtac("approve", "--auto", "--session", SESSION)
+        self.assertTrue(wait_for(lambda: "[auto] stopped: the next command needs you: sshtac rates it destructive"
+                                 in self.chat_text(), timeout=15), self.chat_text())
+        self.assertIn("rm -rf /tmp/sshtac-auto-gone", self.pane(self.exec_))  # waits for you
+        sshtac("reject", "--session", SESSION)
+        self.assertTrue(wait_for(lambda: "No pending command" in self.pane(self.exec_)))
+
+    def test_8d3_reject_stops_the_countdown(self):
+        self.propose("printf 'FAKE_PROPOSE echo halted-%s\\n' ran")
+        sshtac("approve", "--auto", "--session", SESSION)
+        self.assertTrue(wait_for(lambda: "AUTO step 2/3" in self.pane(self.exec_), timeout=15), self.pane(self.exec_))
+        sshtac("reject", "--session", SESSION)
+        self.assertTrue(wait_for(lambda: "[auto] stopped: you pressed reject" in self.chat_text()))
+        time.sleep(3)  # longer than the delay
+        self.assertNotIn("halted-ran", self.shell_lines())
 
     def test_8e_status_line_explains_how_to_exit(self):
         self.assertIn("/quit", tmux("show-options", "-gv", "status-right"))

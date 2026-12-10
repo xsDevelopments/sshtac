@@ -22,8 +22,8 @@ import sys
 import time
 from pathlib import Path
 
-from sshtac import clipboard, runtime
-from sshtac.config import LABELS_OPTION, Config, key_label
+from sshtac import __version__, clipboard, runtime
+from sshtac.config import DEFAULT_NAME, LABELS_OPTION, Config, key_label
 from sshtac.tmuxctl import MIN_VERSION, Tmux, TmuxError
 
 # Credentials the core needs. tmux copies these from the launching client's
@@ -110,8 +110,9 @@ def status_hints(cfg: Config) -> str:
     k = cfg.key_labels
     return (
         f"drag+{k['send_selection']} send selection │ {k['send_results']} send output │ "
-        f"{k['approve']} approve {k['reject']} reject {k['edit']} edit │ {k['focus_toggle']} shell⇄chat │ "
-        f"{k['copy_reply']}/{k['copy_output']} copy reply/output │ "
+        f"{k['approve']} approve {k['approve_auto']} auto {k['reject']} reject {k['edit']} edit │ "
+        f"{k['focus_toggle']} shell⇄chat │ "
+        f"{k['copy_reply']}/{k['copy_output']} copy reply/output {k['paste']} paste │ "
         f"q leave scroll │ exit: /quit in chat · detach: Ctrl+B d "
     )
 
@@ -127,8 +128,8 @@ def configure_server(tmux: Tmux, cfg: Config) -> None:
         ("pane-border-status", "top"),
         ("pane-border-format", "#{?@sshtac_role,[ #{@sshtac_role} ],}"),  # ─[ SHELL ]───
         ("pane-active-border-style", "fg=cyan,bold"),
-        ("status-left", " sshtac #{session_name} "),
-        ("status-left-length", "40"),
+        ("status-left", f" sshtac {__version__} · #{{session_name}} "),
+        ("status-left-length", "60"),
         ("status-right", status_hints(cfg).replace("#", "##")),
         ("status-right-length", "200"),
         ("window-status-format", ""),
@@ -174,6 +175,7 @@ def install_bindings(tmux: Tmux, cfg: Config) -> None:
     for key, sub in (
         (k["send_results"], ("send", "--results")),
         (k["approve"], ("approve",)),
+        (k["approve_auto"], ("approve", "--auto")),
         (k["reject"], ("reject",)),
         (k["edit"], ("edit",)),
         (k["copy_reply"], ("copy", "--reply")),
@@ -202,6 +204,13 @@ def install_bindings(tmux: Tmux, cfg: Config) -> None:
         f"Select text first (drag with the mouse), then press {key_label(k['send_selection'])}",
     )
     bound.append(f"root:{k['send_selection']}")
+    # Paste the last copy (tmux's newest buffer) into the focused pane, out of
+    # copy mode first. It doesn't need the system clipboard or the terminal.
+    tmux.run(
+        "bind-key", "-T", "root", k["paste"], "if-shell", "-F", "#{pane_in_mode}", "send-keys -X cancel",
+        "\\;", "paste-buffer", "-p",
+    )
+    bound.append(f"root:{k['paste']}")
     # Toggle focus between the shell and the chat. select-pane doesn't expand
     # formats in -t, so go through run-shell, which does.
     tm = shlex.quote(tmux.binary).replace("#", "##")
@@ -224,7 +233,8 @@ def _check_tmux(tmux: Tmux) -> None:
 
 
 def create_session(
-    tmux: Tmux, cfg: Config, name: str, ssh_args: list[str], shell_argv: list[str] | None = None
+    tmux: Tmux, cfg: Config, name: str, ssh_args: list[str], shell_argv: list[str] | None = None,
+    agent_name: str | None = None,
 ) -> None:
     cols, rows = shutil.get_terminal_size((200, 50))
     env = tac_env()
@@ -254,6 +264,8 @@ def create_session(
     tmux.set_option(name, "@sshtac_shell_pane", shell)
     tmux.set_option(name, "@sshtac_chat_pane", chat)
     tmux.set_option(name, "@sshtac_exec_pane", execp)
+    if agent_name:
+        tmux.set_option(name, "@sshtac_agent_name", agent_name)
     decorate_session(tmux, name)
     tmux.select_pane(shell)
 
@@ -263,7 +275,9 @@ def decorate_session(tmux: Tmux, name: str) -> list[str]:
     found (e.g. a pane that no longer exists) instead of raising."""
     problems = []
     panes = {role: tmux.get_option(name, f"@sshtac_{role}_pane") for role in ("shell", "chat", "exec")}
-    labels = {"shell": "SHELL", "chat": "AI CHAT — type here", "exec": "EXECUTE"}
+    agent = tmux.get_option(name, "@sshtac_agent_name") or DEFAULT_NAME
+    # The border format draws #[...] styles from option values, so double '#'.
+    labels = {"shell": "SHELL", "chat": f"{agent} — type here".replace("#", "##"), "exec": "EXECUTE"}
     for role, pane in panes.items():
         if not pane:
             problems.append(f"@sshtac_{role}_pane is not set")
@@ -292,6 +306,7 @@ def launch(
     attach: bool = True,
     shell_argv: list[str] | None = None,
     prompt_for_key: bool = False,
+    agent_name: str | None = None,
 ) -> str:
     tmux = Tmux(cfg.tmux_socket)
     _check_tmux(tmux)
@@ -300,6 +315,9 @@ def launch(
     banner = None
     if tmux.has_session(name):
         print(f"sshtac: attaching to existing session {name}", file=sys.stderr)
+        if agent_name:
+            # Relabels the pane now; the chat uses the new name from its next reply.
+            tmux.set_option(name, "@sshtac_agent_name", agent_name)
         problems = decorate_session(tmux, name)
         if problems:
             raise TmuxError(
@@ -320,7 +338,7 @@ def launch(
             tmux.run("set-option", "-g", "history-limit", str(cfg.history_limit))
         _pass_credentials(tmux)
         try:
-            create_session(tmux, cfg, name, ssh_args, shell_argv)
+            create_session(tmux, cfg, name, ssh_args, shell_argv, agent_name or cfg.ai["name"] or None)
         except BaseException:
             # Don't leave a half-built session behind for the next launch to
             # attach to, whatever stopped us (an error, Ctrl+C, ...).

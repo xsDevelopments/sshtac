@@ -14,17 +14,20 @@ import hmac
 import json
 import os
 import queue
+import re
 import secrets
 import signal
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
-from sshtac import clipboard, ipc, llm, policy, runtime
+from sshtac import __version__, clipboard, ipc, llm, policy, runtime
 from sshtac.audit import AuditLog
 from sshtac.config import Config
+from sshtac.executor import assess, auto_blockers
 from sshtac.marks import Mark, capture_range, mark_at
 from sshtac.pipeline import SOURCES, redact, redact_session_secrets, strip
 from sshtac.tmuxctl import Tmux, TmuxError
@@ -43,12 +46,40 @@ Tip: type a comment without pressing Enter, then {send_results}/{send_selection}
      Pasted lines are held as one message (...> prompt) until you press Enter
 Mouse: click a pane to focus it; drag to select text, then {send_selection} sends it; wheel scrolls (q leaves)
 Keys:  {send_results} = send new shell output   {approve} = approve   {reject} = reject   {focus_toggle} = shell⇄chat
+Auto:  {approve_auto} = approve, then let the AI carry on for a few safe steps ({reject} stops it)
 Copy:  drag copies a selection   {copy_reply} = copy the AI's last reply   {copy_output} = copy new shell output
-Paste: click where it should go, then your terminal's paste key (e.g. Ctrl+Shift+V)
+Paste: click where it should go, then {paste} (the last copy) or your terminal's paste key (Ctrl+Shift+V)
 Leave: /detach (or Ctrl+B then d) keeps everything running — run sshtac again to come back.
        /quit ends sshtac completely, including the shell and any SSH connection."""
 
 OUTCOMES = ("approved", "rejected", "superseded")
+
+# A line that ends like a shell prompt: `user@host:~$ `, `# `, `% `, `> `, `❯ `
+# (right-stripped), but not a percentage such as a progress line's "45%".
+PROMPT_END = re.compile(r"(?<![0-9])[$#%>❯»]$")
+QUIET_FOR_INPUT = 20.0  # seconds of no output and no prompt: probably waiting for input
+
+
+@dataclass
+class AutoRun:
+    """An approve_auto run: up to `total` commands, `step` approved so far."""
+    total: int
+    pid: str  # the proposal it is waiting on, or that just ran
+    step: int = 1
+    command: str = ""
+    timer: threading.Timer | None = None
+
+
+def command_finished(line: str, moved: bool, prompt: str | None, quiet: float) -> bool:
+    """Has the shell's prompt come back? `line` is the cursor line (right-
+    stripped), `moved` whether the cursor left the command's line, `prompt`
+    the prompt text seen in front of the command (if known), `quiet` seconds
+    since the screen last changed."""
+    if not moved:
+        return False
+    if prompt and line == prompt:
+        return quiet >= 0.5
+    return bool(PROMPT_END.search(line)) and quiet >= 1.5
 
 
 class Core:
@@ -78,6 +109,11 @@ class Core:
         # Set while a send waits for the half-typed chat line (see _take_draft).
         self._draft_slot: dict[str, Any] | None = None
         self._paste_pending = False  # lines of a paste held back, waiting for Enter
+        self.auto: AutoRun | None = None
+        # (absolute line, text) of the shell's cursor line when the last
+        # approved command was pasted, before its Enter: where auto mode looks
+        # for the prompt to come back.
+        self._cmd_line: tuple[int, str] | None = None
         self.fake_model = os.environ.get("SSHTAC_TEST_FAKE_MODEL") == "1"
         if self.fake_model:
             from sshtac.testing import FakeClient
@@ -96,10 +132,12 @@ class Core:
             target=" ".join(ssh_args) if ssh_args else "local shell",
             ssh_args=ssh_args,
             model=self.cfg.model,
+            version=__version__,
+            agent=self._agent_name(),
         )
         self.server.start()
         threading.Thread(target=self._worker, daemon=True).start()
-        self.ui.say(f"sshtac — session {self.session} — model {self.cfg.model}", "bold", trusted=True)
+        self.ui.say(f"sshtac {__version__} — session {self.session} — model {self.cfg.model}", "bold", trusted=True)
         self.ui.say(HELP.format(**self.cfg.live_key_labels(self.tmux)), "dim", trusted=True)
         self.ui.say(f"audit log: {self.audit.path}", "dim", trusted=True)
         self.ui.say(f"config: {self.cfg.source or 'built-in defaults (no config file)'}", "dim", trusted=True)
@@ -136,6 +174,8 @@ class Core:
             self.ui.say(f"AI is disabled: {llm.describe_error(e)}", "red")
             return
         target = f"ssh {' '.join(ssh_args)}" if ssh_args else "a local shell"
+        name = self._agent_name()
+        named = f" The human has named you {name}." if name else ""
         self.conversation = llm.Conversation(
             client,
             self.cfg.model,
@@ -143,9 +183,30 @@ class Core:
             max_tokens=ai["max_tokens"],
             fallbacks=ai["fallbacks"] == "default",
             trim_at_tokens=ai["trim_at_tokens"],
-            session_context=f"The shell pane is running {target}.",
+            session_context=f"The shell pane is running {target}.{named}",
             reasoning_summary=ai["show_reasoning"] != "never",
         )
+
+    def _agent_name(self) -> str:
+        """The name given with --name (or the config), or ""."""
+        try:
+            return self.tmux.get_option(self.session, "@sshtac_agent_name") or ""
+        except TmuxError:
+            return ""
+
+    def _reply_prefix(self) -> str:
+        # "HAL (Host Automation & Logging)" -> "HAL>"
+        name = self._agent_name().split(" (")[0].strip()
+        return f"{name or 'claude'}>"
+
+    def _clipboard_status(self) -> str:
+        setting = self.cfg.raw["tmux"]["clipboard"]
+        cmd = self.tmux.run("show-options", "-sv", "copy-command", check=False).strip()
+        if setting == "off":
+            return "clipboard=off (tmux buffer only)"
+        if cmd:
+            return f"clipboard={cmd.removeprefix('{ ').split(chr(10))[0]}"
+        return "clipboard=OSC 52 only (your terminal must support it)"
 
     def _set_initial_mark(self) -> None:
         # The results buffer starts at the shell's cursor line at launch. If the
@@ -204,6 +265,7 @@ class Core:
                 text = "\n".join([*pending, line]).strip()
                 set_pending([])
                 if text:
+                    self._stop_auto("you typed in the chat")
                     self._work.put({"cmd": "chat", "text": text[:MAX_CHAT]})
             elif line.strip():
                 self._handle_chat(line.strip())
@@ -217,7 +279,9 @@ class Core:
                 f"mark={self.mark}  executor={'connected' if self.executor else 'not connected'}  "
                 f"proposal={'pending' if self.proposal else 'none'}  "
                 f"session_secrets={len(self.session_secrets)}  model={self.cfg.model}  "
-                f"context≈{conv.last_input_tokens if conv else 0} tokens",
+                f"context≈{conv.last_input_tokens if conv else 0} tokens  "
+                f"auto={f'step {self.auto.step}/{self.auto.total}' if self.auto else 'off'}  "
+                f"{self._clipboard_status()}  sshtac {__version__}",
                 "dim",
             )
         elif line == "/sent":
@@ -231,6 +295,7 @@ class Core:
         elif line.startswith("/"):
             self.ui.say(f"unknown command {line.split()[0]}; try /help", "yellow")
         else:
+            self._stop_auto("you typed in the chat")
             self._work.put({"cmd": "chat", "text": line[:MAX_CHAT]})
 
     def _quit(self) -> None:
@@ -281,6 +346,8 @@ class Core:
                     return {"ok": False, "error": "selection text missing"}
                 if len(text) > MAX_SELECTION:
                     return {"ok": False, "error": "selection too large"}
+            # A send of your own takes over from auto mode.
+            self._stop_auto("you sent something yourself")
             # Taken now, at the key press, not when the worker gets to it.
             self._work.put({**msg, "draft_slot": self._take_draft()})
             return {"ok": True}
@@ -296,10 +363,14 @@ class Core:
             # Synchronous: the executor sets the mark between paste and Enter.
             try:
                 self._do_mark(quiet=True)
+                state, _, _ = self.tmux.pane_state(self._shell_pane())
+                line = self.tmux.capture(self._shell_pane(), state.cursor_y, state.cursor_y).rstrip()
+                with self._lock:
+                    self._cmd_line = (state.history_size + state.cursor_y, line)
             except (TmuxError, RuntimeError) as e:
                 return {"ok": False, "error": str(e)}
             return {"ok": True}
-        if cmd in ("outcome", "add_secrets", "log"):
+        if cmd in ("outcome", "add_secrets", "log", "auto_stop"):
             with self._lock:
                 expected = self.executor_token
             token = msg.get("token")
@@ -309,7 +380,15 @@ class Core:
                 return self._handle_outcome(msg)
             if cmd == "add_secrets":
                 return self._add_secrets(msg)
+            if cmd == "auto_stop":
+                reason = msg.get("reason")
+                self._stop_auto(reason[:200] if isinstance(reason, str) else "stopped by the execute pane")
+                return {"ok": True}
             return self._handle_log(msg)
+        if cmd == "approve" and msg.get("auto"):
+            return self._start_auto()
+        if cmd in ("reject", "edit"):
+            self._stop_auto(f"you pressed {cmd}")
         if cmd in ("approve", "reject", "edit"):
             return self._forward_to_executor(cmd)
         return {"ok": False, "error": f"unknown command {cmd!r}"}
@@ -362,6 +441,9 @@ class Core:
         detail = f"The human edited it first; what ran was: {shown}" if edited and outcome == "approved" else ""
         if edited and outcome == "rejected":
             detail = "(after editing it)"
+        if msg.get("auto") and outcome == "approved":
+            detail = ("sshtac approved it automatically: the human started auto mode, which runs a few "
+                      "non-destructive steps without a key press and sends their output.")
         if self.conversation:
             self.conversation.record_outcome(pid, outcome, detail)
         names = [n for n in msg.get("placeholders", []) if isinstance(n, str)]
@@ -375,10 +457,135 @@ class Core:
             prefixed_space=bool(msg.get("prefixed_space")),
             local_risk=msg.get("local_risk"),
             effective_risk=msg.get("effective"),
+            auto=bool(msg.get("auto")),
         )
         colour = {"approved": "green", "rejected": "yellow"}.get(outcome, "dim")
-        self.ui.say(f"[{outcome}{' after edit' if edited else ''}] {shown}", colour)
+        tag = f"{outcome}{' after edit' if edited else ''}{' (auto)' if msg.get('auto') else ''}"
+        self.ui.say(f"[{tag}] {shown}", colour)
+        self._auto_after_outcome(pid, outcome, command)
         return {"ok": True}
+
+    # ---------------------------------------------------------------- auto mode
+
+    def _start_auto(self) -> dict[str, Any]:
+        """approve_auto: approve the pending command as F8 would (you may still
+        be asked for yes or placeholder values), then carry on by itself."""
+        steps = self.cfg.raw["auto"]["steps"]
+        with self._lock:
+            started = self.proposal is not None and self.auto is None
+            if started:
+                self.auto = AutoRun(total=steps, pid=self.proposal.id)
+        if started:
+            k = self.cfg.live_key_labels(self.tmux)
+            self.ui.say(f"[auto] on: up to {steps} commands in a row; {k['reject']} stops it", "magenta", trusted=True)
+            assert self.audit
+            self.audit.event("auto_start", steps=steps, max_risk=self.cfg.raw["auto"]["max_risk"])
+        return self._forward_to_executor("approve")
+
+    def _stop_auto(self, reason: str, done: bool = False) -> None:
+        with self._lock:
+            run, self.auto = self.auto, None
+            if run and run.timer:
+                run.timer.cancel()
+        if run is None:
+            return
+        self.ui.say(f"[auto] {'done' if done else 'stopped'}: {reason}", "magenta" if done else "yellow",
+                    trusted=True)
+        if self.audit:
+            self.audit.event("auto_stop", reason=reason, commands=run.step)
+
+    def _auto_after_outcome(self, pid: str, outcome: str, command: str) -> None:
+        with self._lock:
+            run = self.auto
+        if run is None:
+            return
+        if outcome != "approved":
+            self._stop_auto(f"the command was {outcome}")
+            return
+        if pid != run.pid:
+            self._stop_auto("a different command was approved")
+            return
+        run.command = command
+        threading.Thread(target=self._auto_wait, args=(run,), daemon=True).start()
+
+    def _auto_wait(self, run: AutoRun) -> None:
+        """Wait for the shell prompt to come back, then send the output."""
+        try:
+            problem = self._wait_for_prompt(run)
+        except (TmuxError, RuntimeError) as e:
+            problem = f"can't read the shell pane ({e})"
+        with self._lock:
+            if self.auto is not run:
+                return
+        if problem:
+            k = self.cfg.live_key_labels(self.tmux)
+            self._stop_auto(f"{problem}; press {k['send_results']} to send the output when it's ready")
+            return
+        if run.step >= run.total:
+            self._stop_auto(f"ran {run.step} commands; sending the last output", done=True)
+            self._work.put({"cmd": "send", "source": "results_buffer", "draft_slot": None})
+            return
+        self._work.put({"cmd": "send", "source": "results_buffer", "draft_slot": None, "auto_run": run})
+
+    def _wait_for_prompt(self, run: AutoRun) -> str | None:
+        """None once the command has finished, or why we gave up."""
+        pane = self._shell_pane()
+        with self._lock:
+            start_line, cmd_line = self._cmd_line or (None, "")
+        # The prompt is what stood in front of the command when it was pasted.
+        head = run.command.strip()[:20]
+        at = cmd_line.find(head) if head else -1
+        prompt = cmd_line[:at].rstrip() if at > 0 else None
+        deadline = time.monotonic() + self.cfg.raw["auto"]["timeout"]
+        last, changed = None, time.monotonic()
+        while True:
+            with self._lock:
+                if self.auto is not run:
+                    return "stopped"
+            state, dead, alt = self.tmux.pane_state(pane)
+            if dead:
+                return "the shell has exited"
+            if alt:
+                return "a full-screen program is open in the shell"
+            line = self.tmux.capture(pane, state.cursor_y, state.cursor_y).rstrip()
+            here = state.history_size + state.cursor_y
+            now = time.monotonic()
+            if (here, line) != last:
+                last, changed = (here, line), now
+            moved = start_line is None or here > start_line
+            if command_finished(line, moved, prompt, now - changed):
+                return None
+            if now - changed >= QUIET_FOR_INPUT and not PROMPT_END.search(line):
+                return "the command seems to be waiting for input"
+            if now > deadline:
+                return f"still running after {self.cfg.raw['auto']['timeout']:g}s"
+            time.sleep(0.25)
+
+    def _auto_offer(self, run: AutoRun, proposal: llm.Proposal) -> dict[str, Any] | None:
+        """Whether the next proposal runs by itself; the countdown info if so."""
+        with self._lock:
+            if self.auto is not run:
+                return None
+        a = assess(proposal.command, proposal.risk, self.classifier)
+        why = auto_blockers(proposal.to_dict(), a, policy.Risk.from_label(self.cfg.raw["auto"]["max_risk"]))
+        if why:
+            self._stop_auto(f"the next command needs you: {why[0]}")
+            return None
+        delay = self.cfg.raw["auto"]["delay"]
+        with self._lock:
+            if self.auto is not run:
+                return None
+            run.step += 1
+            run.pid = proposal.id
+            run.timer = threading.Timer(delay, self._auto_fire, args=(run, proposal.id))
+            run.timer.daemon = True
+        return {"step": run.step, "total": run.total, "delay": f"{delay:g}"}
+
+    def _auto_fire(self, run: AutoRun, pid: str) -> None:
+        with self._lock:
+            ok = self.auto is run and self.proposal is not None and self.proposal.id == pid
+        if ok and not self._push({"event": "approve", "auto": True, "id": pid}):
+            self._stop_auto("the execute pane is not connected")
 
     def _add_secrets(self, msg: dict[str, Any]) -> dict[str, Any]:
         values = msg.get("values")
@@ -490,6 +697,11 @@ class Core:
 
     def _do_send(self, msg: dict[str, Any]) -> None:
         source = msg["source"]
+        run = msg.get("auto_run")
+        if run is not None:
+            with self._lock:
+                if self.auto is not run:
+                    return  # stopped while this waited in the queue
         draft = self._wait_draft(msg.get("draft_slot"))
         if source == "results_buffer":
             raw, note = self._capture_results()
@@ -520,7 +732,7 @@ class Core:
         if note:
             self.ui.say(f"note: {note}", "yellow")
         # Your words go after the output, outside the <terminal_output> tags.
-        self._ask(prepared.text, chat)
+        self._ask(prepared.text, chat, auto_run=run)
 
     def _clean_chat(self, text: str) -> str:
         # Your own typing is trusted (not wrapped), but it still goes through
@@ -539,7 +751,19 @@ class Core:
         self.audit.event("chat", text=clean)
         self._ask(clean)
 
-    def _ask(self, text: str, comment: str | None = None) -> None:
+    def _ask(self, text: str, comment: str | None = None, auto_run: AutoRun | None = None) -> None:
+        if auto_run is None:
+            self._ask_inner(text, comment, None)
+            return
+        waiting_on = auto_run.pid
+        try:
+            self._ask_inner(text, comment, auto_run)
+        finally:
+            # No new countdown (no proposal, a model error, a refusal): done.
+            if auto_run.pid == waiting_on:
+                self._stop_auto("the AI didn't propose a next command")
+
+    def _ask_inner(self, text: str, comment: str | None, auto_run: AutoRun | None) -> None:
         conv = self.conversation
         if conv is None:
             self.ui.say("(AI is disabled — see the message above)", "dim", trusted=True)
@@ -578,7 +802,7 @@ class Core:
         )
         if reply.served_by:
             self.ui.say(f"(answered by fallback model {reply.served_by})", "dim")
-        self.ui.say("claude>", "magenta", trusted=True)
+        self.ui.say(self._reply_prefix(), "magenta", trusted=True)
         mode = self.cfg.ai["show_reasoning"]
         if reply.reasoning and (mode == "always" or (mode == "auto" and not reply.text)):
             self.ui.say("(reasoning summary)", "dim", trusted=True)
@@ -595,7 +819,7 @@ class Core:
         with self._lock:
             self.last_reply = _reply_for_copy(reply)
         if reply.proposal:
-            self._offer(reply.proposal)
+            self._offer(reply.proposal, auto_run)
 
     # ---------------------------------------------------------------- clipboard
 
@@ -631,7 +855,7 @@ class Core:
         self.ui.say(f"[copy] {label} ({lines} line{'s' * (lines != 1)}) → {where}", "cyan", trusted=True)
         return {"ok": True}
 
-    def _offer(self, proposal: llm.Proposal) -> None:
+    def _offer(self, proposal: llm.Proposal, auto_run: AutoRun | None = None) -> None:
         with self._lock:
             old = self.proposal
             self.proposal = proposal
@@ -652,7 +876,8 @@ class Core:
             reasons=verdict.reasons,
             injection_suspected=proposal.injection_suspected,
         )
-        if self._push({"event": "proposal", "proposal": proposal.to_dict()}):
+        auto = self._auto_offer(auto_run, proposal) if auto_run is not None else None
+        if self._push({"event": "proposal", "proposal": proposal.to_dict(), "auto": auto}):
             k = self.cfg.live_key_labels(self.tmux)
             colour = {policy.Risk.BLOCKED: "red", policy.Risk.DESTRUCTIVE: "red"}.get(eff, "cyan")
             self.ui.say(
@@ -661,8 +886,13 @@ class Core:
                 colour,
                 trusted=True,
             )
+            if auto and auto_run is not None and auto_run.timer:
+                self.ui.say(f"[auto] step {auto['step']}/{auto['total']}: runs in {auto['delay']}s; "
+                            f"{k['reject']} stops it", "magenta", trusted=True)
+                auto_run.timer.start()
         else:
             self.ui.say("→ command proposed, but the execute pane is not connected", "yellow", trusted=True)
+            self._stop_auto("the execute pane is not connected")
 
     def _do_mark(self, quiet: bool = False) -> None:
         state, _, _ = self.tmux.pane_state(self._shell_pane())

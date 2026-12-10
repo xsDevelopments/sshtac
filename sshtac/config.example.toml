@@ -23,6 +23,10 @@ trim_at_tokens = 400000
 # The model's reasoning summary in the chat: "auto" (only when it gives no
 # visible reply), "always", or "never".
 show_reasoning = "auto"
+# What the chat pane is called (its border label and the reply prefix), e.g.
+# "HAL (Host Automation & Logging)". Empty means "AI CHAT".
+# Also per run: sshtac --name "HAL (Host Automation & Logging)" [ssh args...]
+name = ""
 
 [tmux]
 # sshtac runs its own tmux server (`tmux -L <socket_name>`), so its keys and
@@ -67,6 +71,22 @@ edit = "F3"
 focus_toggle = "BTab"   # Shift+Tab: jump between the shell and the AI chat
 copy_reply = "S-F4"     # copy the AI's last reply to the clipboard
 copy_output = "S-F5"    # copy shell output since your last command (not sent to the AI)
+paste = "S-F6"          # paste the last copy into the pane you clicked
+approve_auto = "S-F8"   # approve, then let the AI continue on its own (see [auto])
+
+[auto]
+# approve_auto runs up to this many commands in a row, the one you approve
+# included. After each one sshtac waits for your prompt to come back, sends the
+# output to the AI, shows its next command for `delay` seconds, then runs it.
+# It stops at anything that needs you: a destructive or blocked command, one
+# with placeholders, one the AI says is irreversible or suspects is injected,
+# no further command, or a command that doesn't finish. Reject stops it at once.
+steps = 3
+# The riskiest command that may run without a key press: "mutating" or "read_only".
+max_risk = "mutating"
+delay = 3.0
+# Stop waiting for a command to finish after this many seconds.
+timeout = 300.0
 
 [policy]
 # Extra case-insensitive regexes, matched against the command's words

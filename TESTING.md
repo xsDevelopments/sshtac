@@ -134,6 +134,11 @@ wheel, drag over a line there, click once in the shell and paste.
 Expect: each paste appears at the prompt of the pane you clicked. The click clears that pane's
 highlight and returns it to the live view; dragging in scrolled-back history still selects there.
 
+**T8d Paste key.** Drag over a word in the shell pane and release. Click in the chat pane and press
+**Shift+F6**. Then drag in the chat pane and press Shift+F6 there without clicking first.
+Expect: the word appears at `you>` both times; the second time the highlight goes away first.
+`/status` names the clipboard route (`clipboard=…xclip…` or `OSC 52 only`).
+
 **T9 Redaction.** In the shell:
 ```bash
 printf 'password=hunter2\nAKIAIOSFODNN7EXAMPLE\nAuthorization: Bearer abcdef1234567890xyz\npostgres://app:s3cret@db/x\n'
@@ -205,6 +210,19 @@ answer `y`. The shell runs ` printf … | sha256sum` with a leading space. Press
 the secret appears only as `[REDACTED:session_secret]`.
 `grep -c '<your secret>' ~/.local/state/sshtac/audit-*.jsonl` prints 0; the `approved` record lists
 `"placeholders": ["TOKEN"]`.
+
+**T20b Auto mode.** Ask: *"Look at the disk usage, then the biggest directories under /var, step by
+step."* When the first read-only command appears, press **Shift+F8**.
+Expect: "[auto] on: up to 3 commands"; the command runs; once the prompt is back the output goes to
+the AI by itself; the next command shows "AUTO step 2/3: runs in 3s" in EXECUTE and then runs. After
+the third command the last output is sent and the chat says "[auto] done". Start again and press
+**F12** during a countdown: "[auto] stopped: you pressed reject" and nothing more runs. Ask for
+something that ends in `rm` or a `{{PLACEHOLDER}}`: auto mode stops before it with the reason, and
+the command waits for F8. Run `sshtac report --latest`: automatic approvals are marked.
+
+**T20c Name and version.** Run `sshtac --name "HAL (Host Automation & Logging)"`.
+Expect: the chat pane's border reads `HAL (Host Automation & Logging) — type here`, replies start
+with `HAL>`, and the bottom-left corner shows `sshtac <version>`, the same as `sshtac --version`.
 
 **T21 Shell exited.** Type `exit` in the shell pane (ends SSH). Get a proposal and press F8.
 Expect: the pane stays, showing "[sshtac] shell exited …". F8 says "the shell pane has exited", and
