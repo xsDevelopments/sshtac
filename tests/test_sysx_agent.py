@@ -319,5 +319,68 @@ class TestDiagnosticFraming(AgentCase):
         self.assertLess(len(out), 3000)
 
 
+def _nft_check_cmd() -> list[str] | None:
+    """A way to run `nft -c` without root: in a user + network namespace."""
+    import shutil
+    import subprocess
+
+    if not (shutil.which("unshare") and (shutil.which("nft") or Path("/usr/sbin/nft").exists())):
+        return None
+    nft = shutil.which("nft") or "/usr/sbin/nft"
+    probe = subprocess.run(["unshare", "-rn", nft, "-c", "-f", "-"], input=b"\n", capture_output=True)
+    return ["unshare", "-rn", nft, "-c", "-f", "-"] if probe.returncode == 0 else None
+
+
+@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+class TestInstallIsolateRules(unittest.TestCase):
+    """install.sh --print-isolate: the rules isolate_host loads. A "}" inside
+    ${v4:+...} once ended the expansion early and broke every install."""
+
+    CASES = {
+        "one v4": ("202.171.191.188", "{ 202.171.191.188 }", None),
+        "v4 + vpn": ("203.0.113.10 10.8.0.0/24", "{ 203.0.113.10, 10.8.0.0/24 }", None),
+        "mixed": ("2001:db8::1 203.0.113.10 2001:db8:1::/48", "{ 203.0.113.10 }", "{ 2001:db8::1, 2001:db8:1::/48 }"),
+        "v6 only": ("2001:db8::1", None, "{ 2001:db8::1 }"),
+    }
+
+    def rules(self, mgmt: str, port: str = "22") -> str:
+        import subprocess
+
+        p = subprocess.run(["bash", str(SERVER / "install.sh"), "--print-isolate", "--management", mgmt,
+                            "--ssh-port", port], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_sets_and_braces(self):
+        for name, (mgmt, v4, v6) in self.CASES.items():
+            with self.subTest(name):
+                out = self.rules(mgmt)
+                self.assertEqual(out.count("{"), out.count("}"), out)
+                lines = {ln.split()[1]: ln.strip() for ln in out.splitlines() if ln.strip().startswith("set mgmt")}
+                for key, want in (("mgmt4", v4), ("mgmt6", v6)):
+                    if want:
+                        self.assertIn(f"elements = {want};", lines[key])
+                    else:
+                        self.assertNotIn("elements", lines[key])
+                    self.assertTrue(lines[key].endswith("; }") or lines[key].endswith("interval; }"), lines[key])
+
+    def test_ssh_port(self):
+        out = self.rules("203.0.113.10", "2222")
+        self.assertIn("ip saddr @mgmt4 tcp dport 2222 accept", out)
+        self.assertIn("ip daddr @mgmt4 tcp sport 2222 accept", out)
+        self.assertNotIn("dport 22 ", out)
+
+    def test_nft_parses_them(self):
+        import subprocess
+
+        cmd = _nft_check_cmd()
+        if cmd is None:
+            self.skipTest("nft -c needs nftables and unprivileged user namespaces")
+        for name, (mgmt, _, _) in self.CASES.items():
+            with self.subTest(name):
+                p = subprocess.run(cmd, input=self.rules(mgmt), capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 0, p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
