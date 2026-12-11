@@ -66,7 +66,7 @@ def replay(
 ) -> tuple[dict[str, Any], FakeHelper, Path]:
     resolved = profile_mod.resolve(profile, host)
     clock = FakeClock()
-    run_id = "replay-" + new_run_id(clock)
+    run_id = "replay-" + new_run_id()  # wall clock; the fake clock only paces the run
     helper = helper or FakeHelper()
     audit = AuditLog(f"replay-{profile['name']}", directory=log_dir)
     pages: list[list[str]] = []

@@ -436,6 +436,7 @@ class WatchApp:
                 self.stop("the watch process ended")
             if self.server:
                 self.server.close()
+            self._close_window()  # with its log pane, so F9 opens a fresh launcher
 
     def _run(self, p: dict[str, Any]) -> int:
         resolved = P.resolve(p, self.session_host())
@@ -546,9 +547,11 @@ class WatchApp:
                 continue
             except EOFError:
                 print()
+                if self.stopping.is_set() or not sys.stdin.isatty():
+                    break
                 continue
             if self.stopping.is_set():
-                break
+                break  # Enter after the summary: close
             line = line.strip()
             if not line:
                 continue
@@ -571,8 +574,7 @@ class WatchApp:
             elif line == "/breaker reset":
                 self.say(eng.reset_breaker(), "dim")
             elif cmd == "/stop":
-                self.stop("/stop")
-                break
+                self.stop("/stop")  # the next Enter closes the window
             elif cmd in ("/help", "/?"):
                 self.say("/note <text>: trusted context for the next AI call (/note reversed A3 marks a false "
                          "positive) · /pause /resume · /approve [id] /reject [id] (or F8/F12) · /status · "
@@ -626,8 +628,7 @@ class WatchApp:
             self.tmux.set_option(self.session, ALERT_OPT, "")
         except TmuxError:
             pass
-        self.say("Watch mode stopped. Close this window with Ctrl+B then & (or keep it to read the log). "
-                 "F9 starts a new run once it is closed.", "dim")
+        self.say("Watch mode stopped. Press Enter to close the watch window (F9 then starts a new run).", "boldyellow")
 
     def _close_window(self) -> None:
         try:

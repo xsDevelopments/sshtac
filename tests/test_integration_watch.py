@@ -191,6 +191,12 @@ class TestWatchEndToEnd(unittest.TestCase):
         self.assertEqual(summary["actions"]["executed"], 2)
         self.assertEqual(summary["actions"]["approved"], 1)
         self.assertIn("stopped", self.opt("@sshtac_watch_status"))
+        # Enter closes the window (log pane included) and clears the marker, so
+        # F9 opens a fresh launcher.
+        self.assertIn("Press Enter to close the watch window", pane_text(ctl))
+        tmux("send-keys", "-t", ctl, "Enter")
+        self.assertTrue(wait_for(lambda: win not in tmux("list-windows", "-t", f"={SESSION}", "-F", "#{window_id}")))
+        self.assertEqual(self.opt("@sshtac_watch_window"), "")
         audit = sorted((self.state / "sshtac").glob("audit-sshtac-local-watch-*.jsonl"))
         self.assertTrue(audit)
         kinds = [json.loads(l)["event"] for l in audit[-1].read_text().splitlines()]
