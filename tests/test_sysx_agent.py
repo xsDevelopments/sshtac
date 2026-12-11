@@ -382,5 +382,36 @@ class TestInstallIsolateRules(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
 
 
+@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+class TestDiagnosticProcessFilter(unittest.TestCase):
+    """The processes check: its own ps, and CPU figures of just-started
+    processes, are not news. The first live run reported its own ps."""
+
+    PS = """\
+644264 643253 sysx-ag+ 00:00 100 0.2 ps -eo pid=,ppid=,user=,etime=,pcpu=,pmem=,args= --sort=-pcpu
+700 1 www-data 00:02 99.0 0.1 /usr/bin/php-fpm
+701 1 www-data 02:10 95.0 1.0 /usr/bin/node app.js
+702 1 www-data 00:01 3.0 1.0 /tmp/kworkerd
+703 1 root 1-02:00:00 97.0 1.0 /usr/sbin/busy
+704 1 nobody 00:00 100 0.1 ps aux
+705 1 www-data 00:00 0.0 0.0 ./xmrig --donate 0
+9 2 root 49-13:31:14 0.0 0.0 [rcu]
+"""
+
+    def test_filter(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as d:
+            ps, new = Path(d, "ps"), Path(d, "new")
+            ps.write_text(self.PS)
+            new.write_text("644264\n700\n701\n702\n703\n704\n705\n")
+            p = subprocess.run(["bash", str(SERVER / "sysx-agent-diagnostic.sh"), "--filter-procs", "90", "643253",
+                                str(new), str(ps)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        flagged = [line.split()[2] for line in p.stdout.splitlines()]
+        # 701: busy for 2 minutes; 702: in /tmp; 703: busy for a day; 705: miner name and ./
+        self.assertEqual(flagged, ["701", "702", "703", "705"])
+
+
 if __name__ == "__main__":
     unittest.main()

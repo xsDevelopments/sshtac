@@ -23,6 +23,29 @@
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 
+# suspicious_procs LIMIT SELF NEW_PIDS PS_FILE: the new processes worth a report.
+# PS_FILE rows: pid ppid user etime pcpu pmem args. Skipped: our own ps (a child
+# of SELF). The CPU limit only counts after 5 s, because a just-started process
+# shows its CPU time over an age near zero (often "100%"). A path in /tmp,
+# /dev/shm, /var/tmp or ./, or a known miner name, counts at any age.
+suspicious_procs() {
+    awk -v lim="$1" -v self="$2" 'NR==FNR {new[$1]=1; next}
+        ($1 in new) {
+            if ($2 == self && $7 == "ps") next
+            n = split($4, t, /[-:]/)
+            age = t[n] + 60 * t[n-1] + (n >= 3 ? 3600 * t[n-2] : 0) + (n >= 4 ? 86400 * t[n-3] : 0)
+            cmd = ""; for (i = 7; i <= NF; i++) cmd = cmd " " $i
+            if (($5 + 0 >= lim && age >= 5) || cmd ~ /(^| )(\/tmp|\/dev\/shm|\/var\/tmp|\.\/)/ || cmd ~ /xmrig|kdevtmpfsi|kinsing|minerd|cpuminer/)
+                print "new process:", $0
+        }' "$3" "$4"
+}
+# Test hook (no root, no loop): sysx-agent-diagnostic.sh --filter-procs LIMIT SELF NEW_PIDS PS_FILE
+if [ "${1:-}" = "--filter-procs" ]; then
+    shift
+    suspicious_procs "$@"
+    exit
+fi
+
 INTERVAL=${SYSX_INTERVAL:-60}
 CONF=${SYSX_CONF_DIR:-/etc/sysx-agent}
 STATE=${SYSX_STATE_DIR:-/var/lib/sysx-agent}
@@ -188,16 +211,12 @@ check_ports() {
 }
 
 check_processes() {
+    local me=$BASHPID  # the shell that runs ps: its ps is not news
     ps -eo pid=,ppid=,user=,etime=,pcpu=,pmem=,args= --sort=-pcpu 2>/dev/null > "$WORK/ps"
     awk '{print $1}' "$WORK/ps" | sort > "$WORK/pids"
     if [ -s "$PREV/pids" ]; then
         comm -13 "$PREV/pids" "$WORK/pids" > "$WORK/pids.new"
-        awk -v lim="${T[PROC_CPU_PCT]}" 'NR==FNR {new[$1]=1; next}
-            ($1 in new) {
-                cmd = ""; for (i = 7; i <= NF; i++) cmd = cmd " " $i
-                if ($5 + 0 >= lim || cmd ~ /(^| )(\/tmp|\/dev\/shm|\/var\/tmp|\.\/)/ || cmd ~ /xmrig|kdevtmpfsi|kinsing|minerd|cpuminer/)
-                    print "new process:", $0
-            }' "$WORK/pids.new" "$WORK/ps" | head -20 > "$WORK/ps.sus"
+        suspicious_procs "${T[PROC_CPU_PCT]}" "$me" "$WORK/pids.new" "$WORK/ps" | head -20 > "$WORK/ps.sus"
         if [ -s "$WORK/ps.sus" ]; then
             { cat "$WORK/ps.sus"; echo "top by CPU (pid ppid user etime %cpu %mem cmd):"; head -20 "$WORK/ps"; } | section processes
         fi
