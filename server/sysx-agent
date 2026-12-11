@@ -1,0 +1,894 @@
+#!/usr/bin/python3 -I
+"""sysx-agent: the only program the sshtac agent key can run on a server.
+
+Installed at /usr/local/bin/sysx-agent and run as the `sysx-agent` user through
+an SSH forced command:
+
+    command="/usr/local/bin/sysx-agent",restrict ssh-ed25519 AAAA... sshtac-agent
+
+The requested subcommand comes from SSH_ORIGINAL_COMMAND (or argv when a human
+runs it locally). It is parsed strictly; anything unrecognised is rejected and
+logged. There is no shell passthrough of any kind: every privileged step is a
+fixed argv run through `sudo -n`, and every argument is validated first.
+
+    [--run-id ID] diagnostic [--interval N] [--threshold KEY=N]... [--rebaseline]
+    [--run-id ID] query proc <pid> | ip <ip> [--minutes N] | user <user>
+                        | conns | blocks | neverblock
+    [--run-id ID] action block_ip <ip> <ttl_seconds> | unblock_ip <ip>
+                        | kill_pid <pid> | revoke_session <user> | isolate_host
+    [--run-id ID] pause | resume | status
+    unisolate                       (human use: lift isolate_host)
+
+Action results are one line: SYSX RESULT {"result": "ok|paused|rejected|error", ...}
+Exit codes: 0 ok, 1 error, 2 rejected, 3 paused.
+
+Standard library only (Python 3.9+), so it runs on a stock server.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import math
+import os
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timezone
+
+VERSION = "0.4.0"
+
+# Paths. Module constants, not env vars: tests patch them, and nothing a caller
+# sends can move them.
+CONF_DIR = "/etc/sysx-agent"
+STATE_DIR = "/var/lib/sysx-agent"
+LOG_DIR = "/var/log/sysx-agent"
+LIB_DIR = "/usr/local/lib/sysx-agent"
+AUDIT_LOG = LOG_DIR + "/audit.log"
+DIAGNOSTIC = LIB_DIR + "/sysx-agent-diagnostic.sh"
+PRIVREAD = LIB_DIR + "/sysx-agent-privread"
+ISOLATE_RULES = CONF_DIR + "/isolate.nft"
+NFT_TABLE = "sysx_agent"
+ISOLATE_TABLE = "sysx_isolate"
+SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+EXIT_OK, EXIT_ERROR, EXIT_REJECTED, EXIT_PAUSED = 0, 1, 2, 3
+
+# --------------------------------------------------------------------------- config
+
+DEFAULT_AGENT_CONF = {
+    "ttl_min": "60",
+    "ttl_max": "86400",
+    "kill_grace": "5",
+    "max_output_chars": "12000",
+    "query_max_lines": "200",
+    # Processes kill_pid refuses (by name in /proc/<pid>/comm).
+    "protected_processes": "sshd systemd init systemd-journal systemd-logind systemd-udevd "
+    "dbus-daemon dbus-broker sysx-agent nft sudo",
+    # Users revoke_session refuses.
+    "protected_users": "sysx-agent",
+    # The management path: the sshtac host and the VPN range. isolate_host keeps
+    # SSH open to these; block_ip refuses them as if they were on the never-block list.
+    "management": "",
+    "web_logs": "/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log",
+}
+
+THRESHOLD_KEYS = (
+    "SSH_FAIL_PER_IP", "SSH_ACCEPT_NEW_IP", "SUDO_FAIL", "SUDO_NEW_USER", "NEW_LISTEN_PORTS",
+    "PROC_CPU_PCT", "LOAD_PER_CPU", "MEM_AVAIL_MB_MIN", "DISK_PCT", "WEB_REQS_PER_IP",
+    "WEB_5XX", "WEB_ODD_PATHS", "OUTBOUND_NEW_DESTS", "FAILED_UNITS", "REPORT_MAX_CHARS",
+)
+
+
+def read_kv(path: str, defaults: dict[str, str] | None = None) -> dict[str, str]:
+    """KEY = value lines; # comments. Unknown keys are kept (callers ignore them)."""
+    out = dict(defaults or {})
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.split("#", 1)[0].strip()
+                if not line or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip().strip('"')
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def agent_conf() -> dict[str, str]:
+    return read_kv(os.path.join(CONF_DIR, "agent.conf"), DEFAULT_AGENT_CONF)
+
+
+def conf_int(conf: dict[str, str], key: str) -> int:
+    try:
+        return int(conf[key])
+    except (KeyError, ValueError):
+        return int(DEFAULT_AGENT_CONF[key])
+
+
+# --------------------------------------------------------------------------- validation
+
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
+INT_RE = re.compile(r"^[0-9]{1,9}$")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Every word of a request must be made of these characters.
+WORD_RE = re.compile(r"^[A-Za-z0-9_.:/=,-]{1,128}$")
+PID_MAX = 4_194_304
+
+
+class Rejected(Exception):
+    """A request that fails validation. Never runs anything."""
+
+
+def parse_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        raise Rejected(f"not a valid IP address: {text!r}") from None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped  # ::ffff:10.0.0.1 is 10.0.0.1 for every check
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_link_local:
+        raise Rejected(f"refusing special address {ip}")
+    return ip
+
+
+def parse_pid(text: str) -> int:
+    if not PID_RE.match(text) or int(text) > PID_MAX:
+        raise Rejected(f"not a valid PID: {text!r}")
+    return int(text)
+
+
+def parse_user(text: str) -> str:
+    if not USER_RE.match(text):
+        raise Rejected(f"not a valid username: {text!r}")
+    return text
+
+
+def parse_int(text: str, lo: int, hi: int, what: str) -> int:
+    if not INT_RE.match(text) or not lo <= int(text) <= hi:
+        raise Rejected(f"{what} must be an integer from {lo} to {hi}, not {text!r}")
+    return int(text)
+
+
+def parse_networks(text: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Entries separated by whitespace or newlines, # comments allowed."""
+    nets = []
+    for raw in text.splitlines():
+        for word in raw.split("#", 1)[0].split():
+            try:
+                net = ipaddress.ip_network(word, strict=False)
+            except ValueError:
+                continue  # a bad entry is ignored here; install.sh validates the file
+            if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped and net.prefixlen >= 96:
+                net = ipaddress.ip_network(f"{net.network_address.ipv4_mapped}/{net.prefixlen - 96}")
+            nets.append(net)
+    return nets
+
+
+def overlaps(target: ipaddress.IPv4Network | ipaddress.IPv6Network,
+             entries: list[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    for net in entries:
+        if net.version == target.version and net.overlaps(target):
+            return net
+    return None
+
+
+def never_block() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """never-block.conf plus the management path, plus this connection's caller."""
+    entries = []
+    try:
+        with open(os.path.join(CONF_DIR, "never-block.conf"), encoding="utf-8") as f:
+            entries += parse_networks(f.read())
+    except FileNotFoundError:
+        pass
+    entries += parse_networks(agent_conf()["management"])
+    caller = caller_ip()
+    if caller:
+        try:
+            entries.append(ipaddress.ip_network(str(parse_ip(caller))))
+        except Rejected:
+            pass
+    return entries
+
+
+def caller_ip() -> str:
+    return (os.environ.get("SSH_CLIENT") or "").split(" ")[0]
+
+
+# --------------------------------------------------------------------------- redaction
+
+# (name, regex, flags). If the regex has a group named `secret`, only that part
+# is masked. Extra patterns: /etc/sysx-agent/redaction.conf, `name<TAB>regex`
+# lines; `-name` disables a default.
+_NOT_ALREADY = r"(?!\[REDACTED:)"
+_KV = r"""[ \t]*["']?[ \t]*[:=][ \t]*""" + _NOT_ALREADY + r"""(?P<secret>"[^"\n]*"|'[^'\n]*'|[^\s'",;}]+)"""
+DEFAULT_REDACTIONS: tuple[tuple[str, str, int], ...] = (
+    ("private_key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|.*\Z)", re.DOTALL),
+    ("conn_string", r"\b[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s:/@'\"]+:" + _NOT_ALREADY + r"(?P<secret>[^\s'\"@]+)@", 0),
+    ("jwt", r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*", 0),
+    ("aws_access_key", r"\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|APKA)[A-Z0-9]{16}\b", 0),
+    ("auth_header", r"\b(?:proxy-)?authorization[ \t]*[:=][ \t]*(?:(?:bearer|basic|digest|token)[ \t]+)?"
+     + _NOT_ALREADY + r"(?P<secret>[^\s'\",;]+)", re.IGNORECASE),
+    ("bearer_token", r"\bbearer[ \t]+" + _NOT_ALREADY + r"(?P<secret>[A-Za-z0-9._~+/-]{12,}=*)", re.IGNORECASE),
+    ("password", r"(?<![A-Za-z0-9])--?(?:password|passwd|pass)(?:=|[ \t]+)" + _NOT_ALREADY
+     + r"(?P<secret>\"[^\"\n]*\"|'[^'\n]*'|[^\s'\"]+)", re.IGNORECASE),
+    ("password", r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*?(?:password|passwd|passphrase|pwd)[A-Za-z0-9_.-]*" + _KV, re.IGNORECASE),
+    ("secret", r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*?(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)"
+     r"[A-Za-z0-9_.-]*" + _KV, re.IGNORECASE),
+    ("github_token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b", 0),
+    ("slack_token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b", 0),
+    ("anthropic_key", r"\bsk-ant-[A-Za-z0-9_-]{20,}", 0),
+    ("generic_sk_key", r"\bsk-[A-Za-z0-9]{32,}\b", 0),
+)
+ENTROPY_MIN_LEN = 32
+ENTROPY_THRESHOLD = 4.3
+_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9+/=_.~-])[A-Za-z0-9+/=_.~-]{32,}(?![A-Za-z0-9+/=_.~-])")
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+
+
+def compile_redactions(conf_text: str = "") -> list[tuple[str, re.Pattern[str]]]:
+    disabled = set()
+    extra = []
+    for raw in conf_text.splitlines():
+        line = raw.rstrip("\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith("-"):
+            disabled.add(line[1:].strip())
+            continue
+        name, sep, rx = line.partition("\t")
+        if not sep or not re.match(r"^[a-z0-9_]{1,40}$", name.strip()):
+            continue
+        try:
+            extra.append((name.strip(), re.compile(rx)))
+        except re.error:
+            continue  # install.sh validates; a broken line never disables the rest
+    pats = [(n, re.compile(rx, fl)) for n, rx, fl in DEFAULT_REDACTIONS if n not in disabled]
+    return pats + extra
+
+
+def shannon(s: str) -> float:
+    c = Counter(s)
+    return -sum(n / len(s) * math.log2(n / len(s)) for n in c.values())
+
+
+def redact(text: str, patterns: list[tuple[str, re.Pattern[str]]] | None = None) -> str:
+    if patterns is None:
+        patterns = redactions()
+    for name, rx in patterns:
+        tag = f"[REDACTED:{name}]"
+
+        def repl(m: re.Match[str], tag: str = tag) -> str:
+            if "secret" in m.re.groupindex and m.group("secret") is not None:
+                s, e = m.span("secret")
+                return m.group(0)[: s - m.start()] + tag + m.group(0)[e - m.start():]
+            return tag
+
+        text = rx.sub(repl, text)
+
+    def ent(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok.startswith(("[REDACTED", "/")) or _HEX_RE.match(tok):
+            return tok  # hex digests (file hashes) and paths are kept
+        if len(tok) >= ENTROPY_MIN_LEN and shannon(tok) >= ENTROPY_THRESHOLD:
+            return "[REDACTED:high_entropy]"
+        return tok
+
+    return _TOKEN_RE.sub(ent, text)
+
+
+_redactions_cache: list[tuple[str, re.Pattern[str]]] | None = None
+
+
+def redactions() -> list[tuple[str, re.Pattern[str]]]:
+    global _redactions_cache
+    if _redactions_cache is None:
+        try:
+            with open(os.path.join(CONF_DIR, "redaction.conf"), encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        _redactions_cache = compile_redactions(text)
+    return _redactions_cache
+
+
+_CTRL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean(text: str) -> str:
+    """Strip escape sequences and control characters (keeps \\n and \\t)."""
+    return _CTRL_RE.sub("", text)
+
+
+def escape_line(line: str) -> str:
+    """Content lines may never look like protocol lines."""
+    if line.startswith(("===", "SYSX", "@@")):
+        return "  " + line
+    return line
+
+
+def cap(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    kept = text[:max_chars]
+    kept = kept[: kept.rfind("\n") + 1] or kept
+    dropped = text[len(kept):].count("\n") + 1
+    return kept + f"[truncated {dropped} lines]\n"
+
+
+def safe_output(text: str, max_chars: int) -> str:
+    lines = [escape_line(line) for line in redact(clean(text)).splitlines()]
+    return cap("\n".join(lines) + ("\n" if lines else ""), max_chars)
+
+
+# --------------------------------------------------------------------------- audit
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def audit(run_id: str, words: list[str], result: str, detail: str = "") -> None:
+    rec = {
+        "ts": now_iso(),
+        "run_id": run_id or None,
+        "caller": caller_ip() or "local",
+        "uid": os.getuid(),
+        "command": words[:12],
+        "result": result,
+        "detail": detail[:500],
+    }
+    try:
+        fd = os.open(AUDIT_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o640)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=True) + "\n")
+    except OSError as e:
+        print(f"sysx-agent: cannot write audit log: {e}", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def tool(name: str) -> str:
+    path = shutil.which(name, path=SAFE_PATH)
+    if not path:
+        raise RuntimeError(f"{name} not found")
+    return path
+
+
+def run(argv: list[str], timeout: float = 20, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv, capture_output=True, text=True, timeout=timeout, input=input_text,
+        env={"PATH": SAFE_PATH, "LC_ALL": "C"},
+    )
+
+
+def sudo(argv: list[str], timeout: float = 20) -> subprocess.CompletedProcess[str]:
+    return run([tool("sudo"), "-n", *argv], timeout=timeout)
+
+
+def paused() -> bool:
+    return os.path.exists(os.path.join(STATE_DIR, "paused"))
+
+
+def result_line(result: str, **fields: object) -> str:
+    return "SYSX RESULT " + json.dumps({"result": result, **fields}, ensure_ascii=True, sort_keys=True)
+
+
+# --------------------------------------------------------------------------- request parsing
+
+ACTIONS = ("block_ip", "unblock_ip", "kill_pid", "revoke_session", "isolate_host")
+QUERIES = ("proc", "ip", "user", "conns", "blocks", "neverblock")
+
+
+def split_request(text: str) -> list[str]:
+    if len(text) > 1024:
+        raise Rejected("request too long")
+    try:
+        words = shlex.split(text, posix=True)
+    except ValueError as e:
+        raise Rejected(f"unparseable request: {e}") from None
+    if not words:
+        raise Rejected("no command given")
+    for w in words:
+        if not WORD_RE.match(w):
+            raise Rejected(f"illegal characters in {w[:40]!r}")
+    return words
+
+
+def parse(words: list[str], conf: dict[str, str]) -> dict[str, object]:
+    """Strictly parse a request into {kind, ...}. Raises Rejected."""
+    words = list(words)
+    run_id = ""
+    if words[:1] == ["--run-id"]:
+        if len(words) < 2 or not RUN_ID_RE.match(words[1]):
+            raise Rejected("bad --run-id")
+        run_id, words = words[1], words[2:]
+    if not words:
+        raise Rejected("no command given")
+    cmd, args = words[0], words[1:]
+    req: dict[str, object] = {"run_id": run_id, "cmd": cmd}
+
+    if cmd in ("pause", "resume", "status", "unisolate"):
+        if args:
+            raise Rejected(f"{cmd} takes no arguments")
+        return req
+
+    if cmd == "diagnostic":
+        interval, thresholds, rebaseline = 60, {}, False
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--rebaseline":
+                rebaseline = True
+                i += 1
+            elif a in ("--interval", "--threshold") and i + 1 < len(args):
+                if a == "--interval":
+                    interval = parse_int(args[i + 1], 10, 3600, "interval")
+                else:
+                    key, sep, val = args[i + 1].partition("=")
+                    if not sep or key not in THRESHOLD_KEYS:
+                        raise Rejected(f"unknown threshold {key!r}")
+                    thresholds[key] = parse_int(val, 0, 10_000_000, key)
+                i += 2
+            else:
+                raise Rejected(f"diagnostic: unexpected {a!r}")
+        req.update(interval=interval, thresholds=thresholds, rebaseline=rebaseline)
+        return req
+
+    if cmd == "query":
+        if not args or args[0] not in QUERIES:
+            raise Rejected(f"query must be one of: {', '.join(QUERIES)}")
+        what, rest = args[0], args[1:]
+        req["what"] = what
+        if what == "proc":
+            if len(rest) != 1:
+                raise Rejected("usage: query proc <pid>")
+            req["pid"] = parse_pid(rest[0])
+        elif what == "ip":
+            if len(rest) not in (1, 3) or (len(rest) == 3 and rest[1] != "--minutes"):
+                raise Rejected("usage: query ip <ip> [--minutes N]")
+            req["ip"] = str(parse_ip(rest[0]))
+            req["minutes"] = parse_int(rest[2], 1, 1440, "minutes") if len(rest) == 3 else 60
+        elif what == "user":
+            if len(rest) != 1:
+                raise Rejected("usage: query user <user>")
+            req["user"] = parse_user(rest[0])
+        elif rest:
+            raise Rejected(f"query {what} takes no arguments")
+        return req
+
+    if cmd == "action":
+        if not args or args[0] not in ACTIONS:
+            raise Rejected(f"action must be one of: {', '.join(ACTIONS)}")
+        verb, rest = args[0], args[1:]
+        req["verb"] = verb
+        if verb == "block_ip":
+            if len(rest) != 2:
+                raise Rejected("usage: action block_ip <ip> <ttl_seconds>")
+            ip = parse_ip(rest[0])
+            hit = overlaps(ipaddress.ip_network(str(ip)), never_block())
+            if hit is not None:
+                raise Rejected(f"{ip} is on the never-block list ({hit})")
+            req["ip"] = str(ip)
+            req["ttl"] = parse_int(rest[1], conf_int(conf, "ttl_min"), conf_int(conf, "ttl_max"), "ttl")
+        elif verb == "unblock_ip":
+            if len(rest) != 1:
+                raise Rejected("usage: action unblock_ip <ip>")
+            req["ip"] = str(parse_ip(rest[0]))
+        elif verb == "kill_pid":
+            if len(rest) != 1:
+                raise Rejected("usage: action kill_pid <pid>")
+            pid = parse_pid(rest[0])
+            check_killable(pid, conf)
+            req["pid"] = pid
+        elif verb == "revoke_session":
+            if len(rest) != 1:
+                raise Rejected("usage: action revoke_session <user>")
+            user = parse_user(rest[0])
+            if user in conf["protected_users"].split():
+                raise Rejected(f"{user} is a protected user")
+            req["user"] = user
+        elif verb == "isolate_host":
+            if rest:
+                raise Rejected("isolate_host takes no arguments: it always isolates this server")
+        return req
+
+    raise Rejected(f"unknown command {cmd!r}")
+
+
+# --------------------------------------------------------------------------- process checks
+
+def proc_comm(pid: int) -> str | None:
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def proc_start(pid: int) -> str | None:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            stat = f.read()
+    except OSError:
+        return None
+    return stat.rsplit(")", 1)[1].split()[19]  # field 22: start time
+
+
+def proc_ppid(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def own_lineage() -> set[int]:
+    pids, pid = set(), os.getpid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        pid = proc_ppid(pid)
+    return pids
+
+
+def check_killable(pid: int, conf: dict[str, str]) -> None:
+    if pid in (1, 2):
+        raise Rejected(f"PID {pid} is protected")
+    comm = proc_comm(pid)
+    if comm is None:
+        raise Rejected(f"no such process {pid}")
+    if proc_ppid(pid) == 2:
+        raise Rejected(f"PID {pid} is a kernel thread")
+    if pid in own_lineage():
+        raise Rejected(f"PID {pid} is sysx-agent or its caller")
+    protected = set(conf["protected_processes"].split())
+    if comm in protected or comm.split(":")[0] in protected:
+        raise Rejected(f"PID {pid} ({comm}) is a protected process")
+
+
+# --------------------------------------------------------------------------- actions
+
+def do_action(req: dict[str, object], conf: dict[str, str]) -> tuple[int, str]:
+    verb = req["verb"]
+    if paused():
+        return EXIT_PAUSED, result_line("paused", verb=verb, detail="the pause flag is set; nothing was done")
+    nft = tool("nft")
+    if verb in ("block_ip", "unblock_ip"):
+        ip = ipaddress.ip_address(str(req["ip"]))
+        setname = "block4" if ip.version == 4 else "block6"
+        if verb == "block_ip":
+            p = sudo([nft, "add", "element", "inet", NFT_TABLE, setname, f"{{ {ip} timeout {req['ttl']}s }}"])
+        else:
+            p = sudo([nft, "delete", "element", "inet", NFT_TABLE, setname, f"{{ {ip} }}"])
+        if p.returncode != 0:
+            return EXIT_ERROR, result_line("error", verb=verb, ip=str(ip), detail=p.stderr.strip()[:300])
+        extra = {"ttl": req["ttl"]} if verb == "block_ip" else {}
+        return EXIT_OK, result_line("ok", verb=verb, ip=str(ip), **extra)
+
+    if verb == "kill_pid":
+        pid = int(req["pid"])  # type: ignore[arg-type]
+        start, comm = proc_start(pid), proc_comm(pid)
+        killer = tool("kill")
+        p = sudo([killer, "-TERM", str(pid)])
+        if p.returncode != 0:
+            return EXIT_ERROR, result_line("error", verb=verb, pid=pid, detail=p.stderr.strip()[:300])
+        deadline = time.monotonic() + conf_int(conf, "kill_grace")
+        while time.monotonic() < deadline:
+            if proc_start(pid) != start:
+                return EXIT_OK, result_line("ok", verb=verb, pid=pid, comm=comm, signal="TERM")
+            time.sleep(0.2)
+        if proc_start(pid) != start:  # gone, or the PID was reused: don't touch it
+            return EXIT_OK, result_line("ok", verb=verb, pid=pid, comm=comm, signal="TERM")
+        p = sudo([killer, "-KILL", str(pid)])
+        if p.returncode != 0:
+            return EXIT_ERROR, result_line("error", verb=verb, pid=pid, detail=p.stderr.strip()[:300])
+        return EXIT_OK, result_line("ok", verb=verb, pid=pid, comm=comm, signal="KILL")
+
+    if verb == "revoke_session":
+        user = str(req["user"])
+        details = []
+        p = sudo([tool("loginctl"), "terminate-user", user])
+        details.append(f"loginctl: {'ok' if p.returncode == 0 else p.stderr.strip()[:120]}")
+        # sshd children running as the user: covers sessions logind doesn't track.
+        p = sudo([tool("pkill"), "-KILL", "-u", user, "-x", "sshd"])
+        details.append("sshd sessions: " + ("killed" if p.returncode == 0 else "none found" if p.returncode == 1 else p.stderr.strip()[:120]))
+        return EXIT_OK, result_line("ok", verb=verb, user=user, detail="; ".join(details))
+
+    if verb == "isolate_host":
+        problem = isolation_problem(conf)
+        if problem:
+            return EXIT_REJECTED, result_line("rejected", verb=verb, detail=problem)
+        p = sudo([nft, "-f", ISOLATE_RULES])
+        if p.returncode != 0:
+            return EXIT_ERROR, result_line("error", verb=verb, detail=p.stderr.strip()[:300])
+        return EXIT_OK, result_line("ok", verb=verb, detail="network restricted to the management path on SSH")
+
+    return EXIT_ERROR, result_line("error", verb=verb, detail="unhandled verb")
+
+
+def isolation_problem(conf: dict[str, str]) -> str | None:
+    """Why isolate_host must not run, or None. The ruleset installed in
+    isolate.nft must keep SSH open from the management path, and from the
+    host calling us right now."""
+    mgmt = parse_networks(conf["management"])
+    if not mgmt:
+        return "no management path is configured (agent.conf: management)"
+    try:
+        with open(ISOLATE_RULES, encoding="utf-8") as f:
+            rules = f.read()
+    except OSError as e:
+        return f"cannot read {ISOLATE_RULES}: {e}"
+    allowed = parse_networks("\n".join(re.findall(r"elements\s*=\s*\{([^}]*)\}", rules)).replace(",", " "))
+    for net in mgmt:
+        if not any(a.version == net.version and net.subnet_of(a) for a in allowed):
+            return f"{ISOLATE_RULES} does not keep {net} open; re-run install.sh"
+    if "tcp dport 22 accept" not in rules and not re.search(r"tcp dport \d+ accept", rules):
+        return f"{ISOLATE_RULES} has no SSH accept rule"
+    caller = caller_ip()
+    if caller:
+        try:
+            ip = ipaddress.ip_network(str(ipaddress.ip_address(caller)))
+        except ValueError:
+            return "cannot parse the caller's address"
+        if not any(a.version == ip.version and ip.subnet_of(a) for a in allowed):
+            return f"the calling host {caller} is not on the management path; isolation would cut it off"
+    return None
+
+
+def do_unisolate() -> tuple[int, str]:
+    p = sudo([tool("nft"), "delete", "table", "inet", ISOLATE_TABLE])
+    if p.returncode != 0:
+        return EXIT_ERROR, result_line("error", verb="unisolate", detail=p.stderr.strip()[:300])
+    return EXIT_OK, result_line("ok", verb="unisolate")
+
+
+# --------------------------------------------------------------------------- queries
+
+def _lines(p: subprocess.CompletedProcess[str]) -> list[str]:
+    return p.stdout.splitlines() if p.returncode == 0 else [f"(failed: {p.stderr.strip()[:160]})"]
+
+
+def do_query(req: dict[str, object], conf: dict[str, str]) -> str:
+    what = req["what"]
+    max_lines = conf_int(conf, "query_max_lines")
+    out: list[str] = []
+    if what == "neverblock":
+        out = [str(n) for n in never_block()]
+    elif what == "blocks":
+        for setname in ("block4", "block6"):
+            p = sudo([tool("nft"), "list", "set", "inet", NFT_TABLE, setname])
+            out.append(f"[{setname}]")
+            for m in re.finditer(r"([0-9a-fA-F:.]+) timeout \S+ expires (\S+)", p.stdout):
+                out.append(f"{m.group(1)} expires in {m.group(2)}")
+            if p.returncode != 0:
+                out.append(f"(failed: {p.stderr.strip()[:160]})")
+        iso = sudo([tool("nft"), "list", "table", "inet", ISOLATE_TABLE])
+        out.append("isolation: " + ("ACTIVE" if iso.returncode == 0 else "off"))
+    elif what == "conns":
+        out.append("[summary]")
+        out += _lines(run([tool("ss"), "-s"]))
+        p = run([tool("ss"), "-Htn", "state", "established"])
+        peers = Counter()
+        for line in p.stdout.splitlines():
+            cols = line.split()
+            if len(cols) >= 4:
+                peers[cols[3].rsplit(":", 1)[0].strip("[]")] += 1
+        out.append("[established, top remote addresses]")
+        out += [f"{n:5d} {addr}" for addr, n in peers.most_common(20)]
+        out.append("[listening]")
+        out += _lines(run([tool("ss"), "-Htuln"]))
+    elif what == "proc":
+        pid = int(req["pid"])  # type: ignore[arg-type]
+        if proc_comm(pid) is None:
+            return f"no such process {pid}\n"
+        try:
+            with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+                out += [ln for ln in f.read().splitlines() if ln.split(":")[0] in ("Name", "State", "PPid", "Uid", "Gid", "Threads")]
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                out.append("cmdline: " + f.read().replace(b"\0", b" ").decode(errors="replace").strip())
+        except OSError as e:
+            out.append(f"(cannot read /proc/{pid}: {e})")
+        for name in ("exe", "cwd"):
+            try:
+                out.append(f"{name}: {os.readlink(f'/proc/{pid}/{name}')}")
+            except OSError:
+                out.append(f"{name}: (not readable)")
+        out.append("[tree]")
+        ps = run([tool("ps"), "-eo", "pid,ppid,user,etime,pcpu,pmem,args"])
+        rows = {}
+        for line in ps.stdout.splitlines()[1:]:
+            cols = line.split(None, 6)
+            if len(cols) == 7 and cols[0].isdigit():
+                rows[int(cols[0])] = (int(cols[1]) if cols[1].isdigit() else 0, line)
+        chain, p_ = [], pid
+        while p_ in rows and p_ not in chain and len(chain) < 30:
+            chain.append(p_)
+            p_ = rows[p_][0]
+        out.append(ps.stdout.splitlines()[0] if ps.stdout else "")
+        out += [rows[p][1] for p in reversed(chain)]
+        out += ["  (child) " + row for p, (pp, row) in rows.items() if pp == pid][:50]
+        out.append("[sockets]")
+        ss = sudo([PRIVREAD, "ss"])
+        out += [ln for ln in ss.stdout.splitlines() if f"pid={pid}," in ln][:50]
+    elif what == "ip":
+        ip, minutes = str(req["ip"]), int(req["minutes"])  # type: ignore[arg-type]
+        needle = re.compile(r"(?<![0-9a-fA-F.:])" + re.escape(ip) + r"(?![0-9a-fA-F.:])")
+        jr = run([tool("journalctl"), "--no-pager", "-o", "short-iso", "--since", f"-{minutes}min"], timeout=30)
+        out.append(f"[journal, last {minutes} min]")
+        out += [ln for ln in jr.stdout.splitlines() if needle.search(ln)][-max_lines // 2:]
+        for path in conf["web_logs"].split():
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-20000:]
+            except OSError:
+                continue
+            hits = [ln.rstrip("\n") for ln in tail if needle.search(ln)]
+            out.append(f"[{path}: {len(hits)} recent lines]")
+            out += hits[-40:]
+        out.append("[connections]")
+        out += [ln for ln in run([tool("ss"), "-Htun"]).stdout.splitlines() if needle.search(ln)][:40]
+    elif what == "user":
+        user = str(req["user"])
+        out.append("[who]")
+        out += [ln for ln in run([tool("who")]).stdout.splitlines() if ln.split()[:1] == [user]]
+        out.append("[last]")
+        out += _lines(run([tool("last"), "-n", "20", "-F", user]))
+        out.append("[sudo, last 24h]")
+        jr = run([tool("journalctl"), "--no-pager", "-o", "short-iso", "_COMM=sudo", "--since", "-24h"], timeout=30)
+        out += [ln for ln in jr.stdout.splitlines() if re.search(rf"\b{re.escape(user)}\b", ln)][-60:]
+        out.append("[processes]")
+        out += _lines(run([tool("ps"), "-u", user, "-o", "pid,ppid,etime,pcpu,args"]))[:60]
+    lines = out[: max_lines]
+    if len(out) > max_lines:
+        lines.append(f"[truncated {len(out) - max_lines} lines]")
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- diagnostic
+
+def do_diagnostic(req: dict[str, object], conf: dict[str, str]) -> int:
+    """Run the diagnostic loop and own the output protocol. The script marks
+    lines with @@ at column 0 and indents all content, so log text can't forge
+    control lines; this side adds random report IDs, redaction and the cap."""
+    env = {"PATH": SAFE_PATH, "LC_ALL": "C", "SYSX_INTERVAL": str(req["interval"]),
+           "SYSX_CONF_DIR": CONF_DIR, "SYSX_STATE_DIR": STATE_DIR, "SYSX_PRIVREAD": PRIVREAD,
+           "SYSX_WEB_LOGS": conf["web_logs"]}
+    for k, v in dict(req["thresholds"]).items():  # type: ignore[arg-type]
+        env[f"SYSX_T_{k}"] = str(v)
+    if req["rebaseline"]:
+        env["SYSX_REBASELINE"] = "1"
+    thresholds = read_kv(os.path.join(CONF_DIR, "thresholds.conf"))
+    try:
+        max_chars = int(dict(req["thresholds"]).get("REPORT_MAX_CHARS") or thresholds.get("REPORT_MAX_CHARS") or 12000)  # type: ignore[arg-type]
+    except ValueError:
+        max_chars = 12000
+    proc = subprocess.Popen(["/bin/bash", DIAGNOSTIC], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env=env, text=True, errors="replace", bufsize=1)
+    assert proc.stdout is not None
+    block: list[str] | None = None
+    block_ts = ""
+    try:
+        for raw in proc.stdout:
+            line = raw.rstrip("\n")
+            if line.startswith("@@HEARTBEAT"):
+                print(f"SYSX HEARTBEAT {now_iso()} ok", flush=True)
+            elif line.startswith("@@BEGIN"):
+                block, block_ts = [], now_iso()
+            elif line.startswith("@@END") and block is not None:
+                rid = secrets.token_hex(6)
+                body = safe_output("\n".join(l[2:] if l.startswith("  ") else l for l in block), max_chars)
+                print(f"=== SYSX DELTA BEGIN {block_ts} {rid} ===", flush=True)
+                sys.stdout.write("".join("  " + l + "\n" for l in body.splitlines()))
+                print(f"=== SYSX DELTA END {rid} ===", flush=True)
+                block = None
+            elif line.startswith("@@INFO"):
+                print("SYSX INFO " + safe_output(line[6:].strip(), 400).strip(), flush=True)
+            elif block is not None:
+                block.append(line)
+                if len(block) > 20000:  # a runaway block can't eat the host's memory
+                    block = block[:20000]
+            # Anything else outside a block (stray stderr) is dropped.
+    except KeyboardInterrupt:
+        pass
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        proc.stdout.close()
+    return proc.returncode or 0
+
+
+# --------------------------------------------------------------------------- main
+
+def status_text(conf: dict[str, str]) -> str:
+    return result_line(
+        "ok", verb="status", version=VERSION, paused=paused(),
+        isolated=sudo([tool("nft"), "list", "table", "inet", ISOLATE_TABLE]).returncode == 0,
+        ttl_min=conf_int(conf, "ttl_min"), ttl_max=conf_int(conf, "ttl_max"),
+    ) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.umask(0o027)
+    original = os.environ.get("SSH_ORIGINAL_COMMAND")
+    words: list[str] = []
+    run_id = ""
+    try:
+        if original is not None:
+            words = split_request(original)
+        else:
+            words = list(sys.argv[1:] if argv is None else argv)
+            if not words:
+                raise Rejected("no command given")
+            for w in words:
+                if not WORD_RE.match(w):
+                    raise Rejected(f"illegal characters in {w[:40]!r}")
+        conf = agent_conf()
+        req = parse(words, conf)
+        run_id = str(req["run_id"])
+    except Rejected as e:
+        audit(run_id, words or [str(original)[:100]], "rejected", str(e))
+        print(result_line("rejected", detail=str(e)))
+        return EXIT_REJECTED
+
+    cmd = req["cmd"]
+    max_chars = conf_int(conf, "max_output_chars")
+    try:
+        if cmd == "pause":
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(os.path.join(STATE_DIR, "paused"), "w") as f:
+                f.write(now_iso() + "\n")
+            audit(run_id, words, "ok")
+            print(result_line("ok", verb="pause"))
+            return EXIT_OK
+        if cmd == "resume":
+            try:
+                os.unlink(os.path.join(STATE_DIR, "paused"))
+            except FileNotFoundError:
+                pass
+            audit(run_id, words, "ok")
+            print(result_line("ok", verb="resume"))
+            return EXIT_OK
+        if cmd == "status":
+            text = status_text(conf)
+            audit(run_id, words, "ok")
+            sys.stdout.write(text)
+            return EXIT_OK
+        if cmd == "unisolate":
+            code, line = do_unisolate()
+            audit(run_id, words, "ok" if code == 0 else "error", line)
+            print(line)
+            return code
+        if cmd == "query":
+            text = safe_output(do_query(req, conf), max_chars)
+            audit(run_id, words, "ok", f"{len(text)} chars")
+            sys.stdout.write(text)
+            return EXIT_OK
+        if cmd == "action":
+            code, line = do_action(req, conf)
+            audit(run_id, words, {0: "ok", 2: "rejected", 3: "paused"}.get(code, "error"), line)
+            print(line)
+            return code
+        if cmd == "diagnostic":
+            audit(run_id, words, "started")
+            code = do_diagnostic(req, conf)
+            audit(run_id, words, "ended", f"exit {code}")
+            return code
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        audit(run_id, words, "error", str(e))
+        print(result_line("error", detail=str(e)[:300]))
+        return EXIT_ERROR
+    audit(run_id, words, "rejected", "unhandled")
+    return EXIT_REJECTED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
