@@ -70,7 +70,13 @@ class TestReadSecret(unittest.TestCase):
     def test_echo_is_restored(self):
         result, _, slave = self.start(b"x\r", prompt="")
         self.assertEqual(result.get("value"), "x")
-        self.assertEqual(termios.tcgetattr(slave), result["before"])
+        after, before = termios.tcgetattr(slave), result["before"]
+        # PENDIN ("retype pending input") is a state bit the macOS kernel
+        # sets itself when line mode comes back on; it isn't a setting.
+        pendin = getattr(termios, "PENDIN", 0)
+        after[3] &= ~pendin
+        before[3] &= ~pendin
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":
