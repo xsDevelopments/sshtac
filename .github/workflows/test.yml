@@ -10,6 +10,8 @@ permissions:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    # The tests take about a minute; a hang should fail fast, not run for 6 hours.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
