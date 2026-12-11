@@ -1,0 +1,29 @@
+# Watch-mode profile: bedding-in. The AI analyses every anomaly and proposes
+# actions, but nothing runs until a human approves it (F8 in the watch window).
+name = "bedding-in"
+description = "Propose only: every action waits for approval"
+autonomy = "propose"
+model = "claude-sonnet-5-5"
+effort = "low"
+thinking = "adaptive"
+max_output_tokens = 2000
+max_query_rounds = 3
+poll_interval = 60
+block_ttl_default = 3600
+spend_ceiling_usd = 3.0
+duration_hours = 0.0
+objectives = """
+Bedding-in period: explain each verdict briefly so the sysadmin can calibrate.
+"""
+
+[policy]
+block_ip = "approve"
+unblock_ip = "approve"
+kill_pid = "approve"
+revoke_session = "approve"
+isolate_host = "approve"
+
+[circuit_breaker]
+max_actions_per_hour = 10
+max_repeat_invocations = 3
+page_command = ""
