@@ -33,6 +33,9 @@ jobs:
         # Run from a scratch copy of tests/ so they import the installed
         # package, not the source tree. No API key: the tmux test uses the
         # scripted fake model.
+        # SSHTAC_SERVER_DIR: where the server-side helper's tests find it.
+        env:
+          SSHTAC_SERVER_DIR: ${{ github.workspace }}/server
         run: |
           cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"
@@ -53,6 +56,8 @@ jobs:
           /tmp/v/bin/pip install dist/*.whl
           /tmp/v/bin/sshtac --version
           /tmp/v/bin/sshtac config --example | grep -q '\[ai\]'
+          /tmp/v/bin/sshtac watch profiles | grep -q tiered-a
+          /tmp/v/bin/python -c "from sshtac.watch import agent; assert 'watch-mode agent' in agent.load_prompt()"
       - uses: actions/upload-artifact@v6
         with:
           name: dist

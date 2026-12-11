@@ -141,6 +141,7 @@ class TestValidator(unittest.TestCase):
         self.assertTrue(is_allowed_words(["action", "block_ip", "198.51.100.9", "600"]))
         self.assertTrue(is_allowed_words(["query", "ip", "198.51.100.9", "--minutes", "5"]))
         self.assertTrue(is_allowed_words(["pause"]))
+        self.assertTrue(is_allowed_words(["query", "neverblock"]))
         for words in (["diagnostic", "--rebaseline"], ["unisolate"], ["action", "block_ip", "1.2.3.4;id", "60"],
                       ["sh", "-c", "id"], ["query", "proc", "1", "extra"], []):
             with self.subTest(words=words):
@@ -469,3 +470,39 @@ class TestReplayAndInjection(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWatchKeysConfig(unittest.TestCase):
+    def load(self, toml):
+        from sshtac import config
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.toml"
+            p.write_text(toml)
+            return config.load(p)
+
+    def test_defaults(self):
+        cfg = self.load("")
+        self.assertEqual((cfg.keys["watch"], cfg.keys["watch_pause"], cfg.keys["watch_stop"]), ("F9", "S-F9", "C-F9"))
+        self.assertEqual(cfg.keys["send_selection"], "S-F7")
+        self.assertEqual(cfg.warnings, ())
+        self.assertEqual(cfg.key_labels["watch_stop"], "Ctrl+F9")
+
+    def test_your_binding_wins_and_you_are_told(self):
+        cfg = self.load('[keys]\nreject = "F9"\nsend_selection = "F12"\n')
+        self.assertEqual(cfg.keys["reject"], "F9")
+        self.assertEqual(cfg.keys["watch"], "")
+        self.assertEqual(len(cfg.warnings), 1)
+        self.assertIn("keys.watch (F9) is not bound: your config uses F9 for reject", cfg.warnings[0])
+        self.assertEqual(cfg.key_labels["watch"], "(unbound)")
+
+    def test_old_send_selection_f9_still_works_with_watch_f9(self):
+        cfg = self.load('[keys]\nsend_selection = "F9"\n')
+        self.assertEqual((cfg.keys["send_selection"], cfg.keys["watch"]), ("F9", "F9"))
+        self.assertEqual(cfg.warnings, ())
+
+    def test_explicit_watch_clash_is_an_error(self):
+        from sshtac import config
+
+        with self.assertRaises(config.ConfigError):
+            self.load('[keys]\nreject = "F9"\nwatch = "F9"\n')

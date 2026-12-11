@@ -159,6 +159,8 @@ def check_query(what: object, args: object) -> list[str]:
 def is_allowed_words(words: list[str]) -> bool:
     """Invariant 2: only allow-listed helper commands with valid arguments are
     ever sent. Used as a final check right before the SSH call."""
+    if words in (["pause"], ["resume"], ["status"], ["query", "neverblock"]):
+        return True
     try:
         if words[:1] == ["action"] and len(words) >= 2:
             check_action(words[1], words[2:], Rules(ttl_min=1, ttl_max=30 * 86400))
@@ -171,4 +173,4 @@ def is_allowed_words(words: list[str]) -> bool:
             return True
     except Invalid:
         return False
-    return words in (["pause"], ["resume"], ["status"], ["query", "neverblock"])
+    return False

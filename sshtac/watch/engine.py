@@ -177,9 +177,9 @@ class Engine:
                 self.state.heartbeat_alarm = False
             if cleared:
                 self.notify("green", "heartbeat is back")
-                self.log("heartbeat_restored", ts=ev.ts)
+                self.log("heartbeat_restored", server_ts=ev.ts)
             if n == 1 or n % HEARTBEAT_LOG_EVERY == 0:
-                self.log("heartbeat", ts=ev.ts, count=n)
+                self.log("heartbeat", server_ts=ev.ts, count=n)
             self._changed()
         elif isinstance(ev, Delta):
             self.handle_delta(ev)
@@ -225,7 +225,7 @@ class Engine:
             self.state.last_fingerprint = d.fingerprint
             repeat, paused = self.state.repeat, self.state.paused
             limit = self.p["circuit_breaker"]["max_repeat_invocations"]
-        self.log("delta_report", report_id=d.report_id, ts=d.ts, triggered=list(d.triggered), text=report)
+        self.log("delta_report", report_id=d.report_id, server_ts=d.ts, triggered=list(d.triggered), text=report)
         self.notify("cyan", f"anomaly {d.report_id}: {d.fingerprint}")
         if paused:
             self.log("delta_skipped", report_id=d.report_id, detail="paused: not sent to the AI")

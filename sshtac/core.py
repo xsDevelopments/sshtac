@@ -38,10 +38,11 @@ MAX_CHAT = 20_000
 # Lines arriving closer together than this are one paste, not separate messages.
 PASTE_GAP = 0.05
 MAX_SECRETS = 64
+MAX_BRIEFING = 20_000
 LOG_KINDS = ("block", "edit")
 
 HELP = """\
-Type a question here and press Enter. Commands: /help /status /mark /sent
+Type a question here and press Enter. Commands: /help /status /mark /sent /watch [profile] /briefing
 Tip: type a comment without pressing Enter, then {send_results}/{send_selection}: it goes along with the output
      Pasted lines are held as one message (...> prompt) until you press Enter
 Mouse: click a pane to focus it; drag to select text, then {send_selection} sends it; wheel scrolls (q leaves)
@@ -49,6 +50,7 @@ Keys:  {send_results} = send new shell output   {approve} = approve   {reject} =
 Auto:  {approve_auto} = approve, then let the AI carry on for a few safe steps ({reject} stops it)
 Copy:  drag copies a selection   {copy_reply} = copy the AI's last reply   {copy_output} = copy new shell output
 Paste: click where it should go, then {paste} (the last copy) or your terminal's paste key (Ctrl+Shift+V)
+Watch: {watch} = watch mode (launcher, then switch windows)   {watch_pause} = pause/resume   {watch_stop} = stop
 Leave: /detach (or Ctrl+B then d) keeps everything running — run sshtac again to come back.
        /quit ends sshtac completely, including the shell and any SSH connection."""
 
@@ -114,6 +116,8 @@ class Core:
         # approved command was pasted, before its Enter: where auto mode looks
         # for the prompt to come back.
         self._cmd_line: tuple[int, str] | None = None
+        # A watch-mode handoff briefing waiting to go to the AI with your next message.
+        self._briefing: str | None = None
         self.fake_model = os.environ.get("SSHTAC_TEST_FAKE_MODEL") == "1"
         if self.fake_model:
             from sshtac.testing import FakeClient
@@ -141,6 +145,8 @@ class Core:
         self.ui.say(HELP.format(**self.cfg.live_key_labels(self.tmux)), "dim", trusted=True)
         self.ui.say(f"audit log: {self.audit.path}", "dim", trusted=True)
         self.ui.say(f"config: {self.cfg.source or 'built-in defaults (no config file)'}", "dim", trusted=True)
+        for w in self.cfg.warnings:
+            self.ui.say(f"config warning: {w}", "yellow", trusted=True)
         if self.fake_model:
             self.ui.say("SSHTAC_TEST_FAKE_MODEL=1: using the scripted fake model, no API calls", "boldyellow", trusted=True)
             self.audit.event("fake_model")
@@ -288,6 +294,12 @@ class Core:
             self.ui.say(self.last_sent or "(nothing sent yet)")
         elif line == "/mark":
             self._work.put({"cmd": "mark"})
+        elif line == "/watch" or line.startswith("/watch "):
+            self._open_watch(line[len("/watch"):].strip() or None)
+        elif line == "/briefing":
+            with self._lock:
+                b = self._briefing
+            self.ui.say(b or "(no watch-mode briefing waiting)", "dim" if not b else None)
         elif line == "/detach":
             self.tmux.run("detach-client", "-s", f"={self.session}", check=False)
         elif line in ("/quit", "/exit"):
@@ -297,6 +309,18 @@ class Core:
         else:
             self._stop_auto("you typed in the chat")
             self._work.put({"cmd": "chat", "text": line[:MAX_CHAT]})
+
+    def _open_watch(self, profile: str | None) -> None:
+        from sshtac.watch import app as watch_app
+        from sshtac.watch import profile as watch_profile
+
+        if profile and watch_profile.find(profile) is None:
+            self.ui.say(f"no watch profile named {profile!r}; `sshtac watch profiles` lists them", "yellow", trusted=True)
+            return
+        try:
+            watch_app.key(self.session, self.cfg, "open", profile)
+        except (TmuxError, RuntimeError, ValueError) as e:
+            self.ui.say(f"could not open watch mode: {e}", "red")
 
     def _quit(self) -> None:
         try:
@@ -353,6 +377,18 @@ class Core:
             return {"ok": True}
         if cmd == "mark":
             self._work.put(msg)
+            return {"ok": True}
+        if cmd == "watch_briefing":
+            text = msg.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return {"ok": False, "error": "briefing text missing"}
+            with self._lock:
+                self._briefing = text[:MAX_BRIEFING]
+            self.ui.say(f"[watch] {text.splitlines()[0][:200]}", "boldyellow")
+            self.ui.say("(watch mode's briefing goes to the AI with your next message, so you can ask "
+                        "\"what's going on?\". /briefing shows it.)", "dim", trusted=True)
+            if self.audit:
+                self.audit.event("watch_briefing_received", chars=len(text))
             return {"ok": True}
         if cmd == "copy":
             # Here, not on the worker: it may be busy waiting for the model.
@@ -768,12 +804,24 @@ class Core:
         if conv is None:
             self.ui.say("(AI is disabled — see the message above)", "dim", trusted=True)
             return
+        with self._lock:
+            briefing, self._briefing = self._briefing, None
+        if briefing:
+            # Untrusted: it quotes the server's delta report.
+            prepared = self.pipeline.prepare(briefing, "watch_briefing", set(self.session_secrets))
+            text = f"{prepared.text}\n\n{text}"
+            self.ui.say("(sent watch mode's briefing along with this)", "dim", trusted=True)
         self.last_sent = f"{text}\n\n{comment}" if comment else text
         self.ui.say("… asking the model", "dim", trusted=True)
         assert self.audit
+        if briefing:
+            self.audit.event("watch_briefing_sent", text=prepared.text)
         try:
             reply = conv.ask(text, comment)
         except Exception as e:
+            if briefing:
+                with self._lock:
+                    self._briefing = self._briefing or briefing  # try again with the next message
             err = llm.describe_error(e)
             self.ui.say(f"model call failed: {err}", "red")
             self.audit.event("model_error", error=err)

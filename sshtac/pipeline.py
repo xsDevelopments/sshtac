@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Sequence
 
-SOURCES = frozenset({"selection", "results_buffer"})
+SOURCES = frozenset({"selection", "results_buffer", "watch_briefing"})
 
 
 def redaction_tag(kind: str) -> str:
