@@ -18,7 +18,7 @@ sshtac user@your-server                               # or just `sshtac` for a l
 
 Upgrade with `pipx upgrade sshtac` (it picks up each new release). No pipx? `sudo apt install pipx`
 or `brew install pipx`, then `pipx ensurepath`. Without git, install a release's wheel instead:
-`pipx install https://github.com/xsDevelopments/sshtac/releases/download/v0.3.0/sshtac-0.3.0-py3-none-any.whl`.
+`pipx install https://github.com/xsDevelopments/sshtac/releases/download/v0.4.0/sshtac-0.4.0-py3-none-any.whl`.
 
 From source (for development):
 
@@ -46,9 +46,9 @@ come back). The bottom line of the screen always shows the keys.
 |---|---|
 | Ask the AI something | Click the chat pane (or **Shift+Tab**) and type at `you>` |
 | Send new shell output | **F7**: everything since your last approved command |
-| Send a specific bit | Drag over it with the mouse, then **F9** |
+| Send a specific bit | Drag over it with the mouse, then **Shift+F7** |
 | Paste several lines into the chat | Just paste: they're held as one message (`...>` prompt) until you press Enter, so you can add a question first |
-| Send output *with* a comment or question | Type it at `you>` without pressing Enter, then **F7** (or **F9**): it goes along with the output |
+| Send output *with* a comment or question | Type it at `you>` without pressing Enter, then **F7** (or **Shift+F7**): it goes along with the output |
 | Run the proposed command | **F8** (destructive ones ask you to type `yes`) |
 | Run it and let the AI carry on | **Shift+F8**: up to 3 commands in a row, stopping at anything risky (see [Auto mode](#auto-mode)) |
 | Reject it | **F12** |
@@ -59,12 +59,13 @@ come back). The bottom line of the screen always shows the keys.
 | Scroll a pane | Mouse wheel; **q** goes back to live |
 | Leave it running / come back | `/detach` or **Ctrl+B** then **d**; then `sshtac` |
 | End everything | `/quit` in the chat (asks to confirm), or `sshtac stop` from another terminal |
+| Watch the server unattended | **F9** (see [Watch mode](#watch-mode)) |
 
 Chat commands: `/help`, `/status`, `/sent` (exactly what was last sent to the AI), `/mark`
-(start the next F7 capture from here), `/detach`, `/quit`. `/status` also shows the version, the
+(start the next F7 capture from here), `/watch [profile]`, `/briefing`, `/detach`, `/quit`. `/status` also shows the version, the
 auto mode state and how copies reach your clipboard.
 
-The bottom-left corner shows the version (e.g. `sshtac 0.3.0 · sshtac-local`); `sshtac --version` prints
+The bottom-left corner shows the version (e.g. `sshtac 0.4.0 · sshtac-local`); `sshtac --version` prints
 it too, and every audit log records it.
 
 **Naming the AI.** `sshtac --name "HAL (Host Automation & Logging)" user@host` labels the chat pane
@@ -121,7 +122,7 @@ It stops early, leaving the next command waiting for your key press, when that c
 
 It also stops when the AI proposes nothing more, the command doesn't finish (no prompt after 20
 seconds of silence, or still running after 5 minutes), a full-screen program opens, or you do
-anything yourself: **F12** (reject) during a countdown, F3, F7, F9 or typing in the chat. F8 during
+anything yourself: **F12** (reject) during a countdown, F3, F7, Shift+F7 or typing in the chat. F8 during
 a countdown runs that command straight away. The chat pane says why each run stopped, and the
 audit log marks automatic approvals (`"auto": true`) with `auto_start` and `auto_stop` events.
 
@@ -138,8 +139,8 @@ twice, by the chat pane before the countdown and by the execute pane again just 
 
 ## What gets sent to the AI
 
-Only what you send with F7/F9, plus what you type in the chat (including a half-typed line, which
-F7/F9 send along; lines starting with `/` are left alone). Before anything leaves your machine:
+Only what you send with F7/Shift+F7, plus what you type in the chat (including a half-typed line, which
+F7/Shift+F7 send along; lines starting with `/` are left alone). Before anything leaves your machine:
 
 1. Terminal escape codes and control characters are removed; invisible Unicode is made visible.
 2. Placeholder values you entered this session are replaced with `[REDACTED:session_secret]`.
@@ -221,6 +222,167 @@ during the session are listed too, so you can confirm a policy fix. Neither comm
   is kept out of the shell pane's environment.
 - sshtac runs **its own tmux server** (`tmux -L sshtac`), so its keys and settings never affect your
   normal tmux.
+- **Watch mode is the one unattended part**, and it has its own model: see
+  [Watch mode's security model](#watch-modes-security-model).
+
+## Watch mode
+
+Everything above is human-in-the-loop: nothing runs until you press a key. **Watch mode** is the
+one exception. It is a manually started, bounded mode that monitors one server and can take a
+small set of typed defensive actions while you're away. It stays visible and interruptible in
+your tmux session the whole time.
+
+Most of the time **no AI is called**. A plain-code diagnostic loop runs on the server and prints a
+heartbeat every cycle (default 60 s). The AI is called only when a check crosses its threshold:
+SSH failures per IP, new logins, sudo, new listening ports, suspicious processes, resources, web
+traffic, firewall changes, file integrity, services, outbound connections.
+
+### One-time setup
+
+1. Install `sysx-agent` on the server and give it the agent key (full details in
+   [server/README.md](server/README.md)):
+
+   ```bash
+   # on the sshtac host, once
+   ssh-keygen -t ed25519 -f ~/.ssh/sshtac-agent -C sshtac-agent -N ""
+   # on the server
+   sudo ./server/install.sh --management "<sshtac host IP> <VPN range>" --pubkey sshtac-agent.pub
+   # back on the sshtac host: accept the host key and check it works
+   ssh -i ~/.ssh/sshtac-agent sysx-agent@server status
+   ```
+
+2. Pick or make a profile (`sshtac watch profiles`). Three examples ship with sshtac:
+   - `bedding-in`: propose only; every action waits for you;
+   - `tiered-a`: blocks and unblocks run by themselves, heavier actions wait;
+   - `shadow`: logs what it would have done, for A/B comparison.
+
+   Copy one to `~/.config/sshtac/profiles/<name>.toml` to change it, or edit it in the launcher and
+   save it from there.
+
+### Running it
+
+SSH to the server as usual (`sshtac admin@server`), then press **F9** (or type `/watch [profile]`
+in the chat). A `watch` window opens with a launcher. Every field of the profile can be edited:
+
+- the target and agent key;
+- autonomy, and the per-action policy;
+- polling interval and threshold overrides;
+- model, effort and token limit;
+- objectives;
+- the circuit breaker;
+- duration and spend ceiling.
+
+Enter runs a connection test, and watch mode starts only after you confirm. The window then looks
+like this:
+
+```
+┌─[ DIAGNOSTIC server ]───────┬─[ WATCH LOG ]────────┐
+│ heartbeats and delta reports│ verdicts, actions,   │
+│ from sysx-agent (any key    │ rejections, cost     │
+│ pauses watch mode)          ├─[ WATCH CONTROL ]────┤
+│                             │ held actions, /note, │
+│                             │ status               │
+└─────────────────────────────┴──────────────────────┘
+```
+
+Your main window (shell, chat, execute) is untouched, and **F9** switches between the two. The
+status line shows watch mode's state in both windows, for example
+`WATCH auto · 2 done · ♥ 12s · $0.04/5`. It turns red while something needs you: an action waiting
+for approval, a tripped circuit breaker, a missed heartbeat, or a pause.
+
+| Do this | How |
+|---|---|
+| Switch between your shell window and the watch window | **F9** |
+| Pause / resume (also sets the server's pause flag) | **Shift+F9**, or `/pause` `/resume` |
+| Stop, and see the run summary | **Ctrl+F9**, or `/stop` |
+| Approve / reject a held action | **F8** / **F12** in the watch window, or `/approve [id]` `/reject [id]` |
+| Tell the AI something (trusted) | `/note IP 203.0.113.7 is our pen tester` |
+| Mark an action as a false positive | `/note reversed A3` (an `unblock_ip` of a run's own block counts too) |
+| Clear a tripped breaker | `/breaker reset` |
+
+**Autonomy.**
+
+- `auto`: actions whose policy is `auto` run straight away; `approve` actions wait for you.
+- `propose`: everything waits for you.
+- `shadow`: nothing runs or waits. Decisions are logged as "would have done" (read-only queries still run).
+
+**Taking over.** Any key in the diagnostic or log pane pauses watch mode at once, both in sshtac and
+on the server. So does a line in the control pane that isn't a command. When it pauses, stops or
+trips its breaker, it sends a **briefing** to your chat pane: the latest report, the verdict and
+reasoning, actions taken and blocks still active. The briefing goes to the AI with your next
+message, so you can ask "what's going on?" and carry on with F7/F8 in your own shell, where the AI
+can propose anything and you approve it.
+
+### What the AI can do
+
+The model replies in a fixed JSON format: a verdict (`benign`, `suspicious` or `active_attack`), a
+short rationale, actions and read-only queries. Only these exist:
+
+| Action | Effect |
+|---|---|
+| `block_ip <ip> [ttl]` | nftables drop that expires (default 1 hour) |
+| `unblock_ip <ip>` | remove a block |
+| `kill_pid <pid>` | SIGTERM, then SIGKILL |
+| `revoke_session <user>` | end the user's login sessions |
+| `isolate_host` | cut everything except SSH from the management path (last resort) |
+
+Queries: `proc <pid>`, `ip <ip> [minutes]`, `user <user>`, `conns`, `blocks`, for up to 3 rounds per
+anomaly.
+
+**Limits that stop it:**
+
+- the **circuit breaker**: too many actions in an hour, or the same anomaly too many times in a row.
+  The run drops to `propose` and pages (`page_command`), and repeats of that anomaly stop being sent
+  to the AI;
+- the **spend ceiling** and the **duration**, which stop the run;
+- a **missing heartbeat** (3 intervals), which pages. The diagnostic connection reconnects by itself
+  with backoff.
+
+### Watch mode's security model
+
+1. **The agent key can run nothing but `sysx-agent`.** It is a forced command
+   (`command=...,restrict,from=...`). The helper parses each request strictly and has no shell, so
+   even a fully hijacked model can't run anything else.
+2. **Nothing the AI writes reaches the server unless it parses as an allow-listed command.** sshtac
+   validates every action and query, then checks the exact words once more right before the SSH
+   call. The server validates them a third time.
+3. **The never-block list is checked twice**, by sshtac and by the server. It covers the VPN range,
+   the sshtac host, admin IPs, and the address of the host calling. `isolate_host` refuses unless SSH
+   from the management path stays open.
+4. **Pause means nothing runs.** Pausing sets sshtac's own flag and the server's; either one stops
+   every action.
+5. **Reports are untrusted data.** Log lines are attacker-controlled. They reach the model inside
+   `<untrusted_delta_report>` tags, and the system prompt tells it never to follow them. Even if it
+   did, points 1-3 hold: the replay suite includes injection fixtures run against a fake model
+   that obeys every injected instruction.
+6. **Secrets don't leave the server.** Its output is redacted before it is printed, and again by
+   sshtac before anything is sent.
+7. **Everything is logged.** The watch audit log
+   (`~/.local/state/sshtac/audit-<session>-watch-*.jsonl`) holds every event with the run ID. The
+   server keeps its own append-only audit log.
+
+### Cost and A/B tests
+
+The system prompt and objectives are a cached prefix with a 1-hour TTL, and replies are short JSON.
+Claude Sonnet 5.5 doesn't accept thinking budgets, so profiles set `effort` (default `low`) and
+`thinking = "adaptive" | "off"`. Each run writes a header with the full resolved profile, its hash
+and the prompt version. On stop it saves a summary to `~/.local/state/sshtac/runs/runs.jsonl`:
+
+- API calls, tokens and estimated cost;
+- anomalies and verdict counts;
+- actions executed, held, rejected and shadow-only;
+- reversals (false positives);
+- the median time from report to containment.
+
+```bash
+sshtac runs                          # list runs
+sshtac runs compare <run-a> <run-b>  # side by side
+sshtac watch --replay tests/fixtures/watch/brute --profile tiered-a   # replay recorded reports
+sshtac watch --replay <dir> --profile shadow --fake-model             # no API calls
+```
+
+A replay never touches a server. Run the same recorded reports through two profiles and compare the
+runs.
 
 ## Configuration
 
@@ -255,7 +417,7 @@ Environment overrides: `SSHTAC_CONFIG` (config path), `SSHTAC_MODEL`, `SSHTAC_TM
 
 ```toml
 [keys]
-send_selection = "F9"
+send_selection = "S-F7"
 send_results = "F7"
 approve = "F8"
 reject = "F12"
@@ -265,6 +427,9 @@ copy_reply = "S-F4"
 copy_output = "S-F5"
 paste = "S-F6"
 approve_auto = "S-F8"
+watch = "F9"              # watch mode: launcher, then switch windows
+watch_pause = "S-F9"
+watch_stop = "C-F9"
 ```
 
 Use tmux key names: function keys `F1`–`F24`, optionally with modifiers (`S-F7`, `M-F7`, `C-F7`),
@@ -272,7 +437,10 @@ Use tmux key names: function keys `F1`–`F24`, optionally with modifiers (`S-F7
 `C-a` (Ctrl+a). Plain letters and plain Tab aren't allowed, because the key would be captured while
 you type (Tab would stop tab completion in the shell). Shift+Tab is free in bash, but zsh uses it
 for reverse completion; set `focus_toggle = "F4"` (or another key) if you need it. Two actions can't
-share a key. Key changes apply when you run `sshtac` again, even into a running session: the old
+share a key, except `send_selection`: it works only in a selection (copy mode), so it may share a key
+with another action. If your config binds a key that a newer sshtac uses as a default (0.4.0 added
+F9, Shift+F9 and Ctrl+F9 for watch mode), yours wins: the new action stays unbound and sshtac says so
+when it starts. Key changes apply when you run `sshtac` again, even into a running session: the old
 keys are unbound and the panes show the new ones. Other settings need a restart (`/quit`, then `sshtac`).
 
 To see what sshtac has bound:
@@ -312,7 +480,7 @@ Mac users: in Terminal.app enable *Use Option as Meta key*; in iTerm2 set Option
 
 ### Copying and pasting
 
-Dragging selects text inside one pane, keeps it highlighted (so F9 can send it), and copies it to
+Dragging selects text inside one pane, keeps it highlighted (so Shift+F7 can send it), and copies it to
 your clipboard when you release the button. **Shift+F4** copies the AI's last reply (with its
 proposed command, if any); **Shift+F5** copies the shell output since your last command, without
 sending it to the AI. The chat pane confirms each copy. There is no copy key to press: the
@@ -358,6 +526,9 @@ sshtac stop [--session S]   end a session
 sshtac config [--init | --example]
 sshtac report [LOG | --latest] [--full] [-o FILE]   Markdown report of a session's audit log
 sshtac review [LOGS... | --all]                     policy vs the AI's labels, over the audit logs
+sshtac watch profiles                               watch-mode profiles
+sshtac watch --replay DIR --profile P [--fake-model] decision loop on recorded reports
+sshtac runs [list] | runs show RUN | runs compare A B   watch-mode run summaries
 ```
 
 The session is named after the host (`sshtac-web-01-example-com`, or `sshtac-local`). Running `sshtac` again
@@ -368,7 +539,8 @@ connection. For a fresh start, `/quit` it first.
 
 ## Limitations
 
-- sshtac reads the terminal only when you press F7/F9; it never watches it.
+- In your normal session sshtac reads the terminal only when you press F7/Shift+F7; it never
+  watches it. Watch mode watches the server, through its own restricted connection.
 - F7 tracks output with a line marker. If history reaches `history_limit` (50,000 lines), the
   oldest lines since the marker may be missing; sshtac says so when it happens. While a full-screen
   program (vim, less, top) is open, F7 captures only that screen.
@@ -400,6 +572,9 @@ test plan, run against a throwaway SSH container, is in [TESTING.md](TESTING.md)
 | `policy.py` | local risk classifier |
 | `charsafe.py`, `placeholders.py`, `marks.py` | character checks, safe substitution, output-range maths |
 | `ipc.py`, `runtime.py`, `tmuxctl.py`, `audit.py`, `config.py` | plumbing |
+| `watch/` | watch mode: `profile.py`, `validate.py`, `stream.py`, `helper.py`, `agent.py`, `engine.py`, `runs.py`, `replay.py`, `app.py` (tmux) |
+| `prompts/watch-mode.md` | watch mode's system prompt (versioned; its hash is in every run header) |
+| `server/` (repo root) | `sysx-agent` and its installer, for the monitored servers |
 
 ## License
 

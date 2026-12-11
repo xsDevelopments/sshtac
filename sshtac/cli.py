@@ -250,11 +250,14 @@ def _config_cmd(args) -> int:
     print(f"sshtac {__version__}")
     print(f"model: {cfg.model}   effort: {cfg.ai['effort']}   tmux server: -L {cfg.tmux_socket}")
     print("keys:  " + "  ".join(
-        f"{name}={key}" + (f" ({config.key_label(key)})" if config.key_label(key) != key else "")
+        (f"{name}={key}" + (f" ({config.key_label(key)})" if config.key_label(key) != key else "")) if key
+        else f"{name}=(unbound)"
         for name, key in k.items()
     ))
     print(_key_status())
-    print("config OK")
+    for w in cfg.warnings:
+        print(f"warning: {w}")
+    print("config OK" + (" (with warnings)" if cfg.warnings else ""))
     return 0
 
 
