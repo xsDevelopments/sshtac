@@ -1,5 +1,5 @@
 include TESTING.md
 recursive-include tests *.py *.log *.jsonl *.txt
 include CHANGELOG.md
-recursive-include server *
+recursive-include sysx-sentry *
 recursive-include docs *.md

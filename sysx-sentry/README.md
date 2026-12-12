@@ -25,7 +25,9 @@ On the server (Debian/Ubuntu shown; it needs `python3` 3.9+, `nftables`, `sudo`,
 
 ```bash
 sudo apt install python3 nftables sudo
-git clone https://github.com/xsDevelopments/sshtac.git && cd sshtac/server
+# copy the repo's sysx-sentry/ folder here first (scp -r sysx-sentry server:), or clone it:
+git clone https://github.com/xsDevelopments/sshtac.git && cp -r sshtac/sysx-sentry ~/sysx-sentry
+cd ~/sysx-sentry
 sudo ./install.sh --management "203.0.113.10 10.8.0.0/24" --pubkey /path/to/sshtac-agent.pub
 ```
 

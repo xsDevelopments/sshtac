@@ -53,7 +53,7 @@ lines; key bindings send pause/stop/approve/reject; the engine sets the
 
 ## Code layout
 
-- `server/`: `sysx-agent`, `sysx-agent-diagnostic.sh`, `install.sh`, `README.md`, `etc/` defaults.
+- `sysx-sentry/` (was `server/`): `sysx-agent`, `sysx-agent-diagnostic.sh`, `install.sh`, `README.md`, `etc/` defaults.
 - `sshtac/watch/`:
   - `profile.py`: load and validate profiles, resolve them, hash the config
   - `validate.py`: argument rules, never-block CIDR matching, the action validator

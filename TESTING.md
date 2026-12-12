@@ -297,7 +297,7 @@ Containers share the host's kernel, so nftables rules made inside one need `--ca
 and live in the container's network namespace only. Without systemd running, `loginctl` (used by
 `revoke_session`) does nothing; use a VM for that test.
 
-Write this `Dockerfile` in an empty directory, next to a copy of the repo's `server/` directory:
+Write this `Dockerfile` in an empty directory, next to a copy of the repo's `sysx-sentry/` directory:
 
 ```dockerfile
 FROM debian:13
@@ -305,7 +305,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       openssh-server sudo nftables python3 procps iproute2 e2fsprogs systemd \
  && mkdir -p /run/sshd \
  && useradd -m -s /bin/bash admin && echo 'admin:admin' | chpasswd
-COPY server /opt/server
+COPY sysx-sentry /opt/sysx-sentry
 CMD ["/usr/sbin/sshd", "-D", "-e"]
 ```
 
@@ -318,7 +318,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/sshtac-agent -C sshtac-agent -N ""   # once
 docker cp ~/.ssh/sshtac-agent.pub sysx-lab:/tmp/agent.pub
 # The container sees the host as the Docker gateway: that is the management path here.
 GW=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' sysx-lab)
-docker exec sysx-lab /opt/server/install.sh --management "$GW" --pubkey /tmp/agent.pub
+docker exec sysx-lab /opt/sysx-sentry/install.sh --management "$GW" --pubkey /tmp/agent.pub
 ssh -p 2223 -i ~/.ssh/sshtac-agent sysx-agent@127.0.0.1 status      # accept the host key
 ```
 

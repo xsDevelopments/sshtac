@@ -37,7 +37,7 @@ jobs:
         # scripted fake model.
         # SSHTAC_SERVER_DIR: where the server-side helper's tests find it.
         env:
-          SSHTAC_SERVER_DIR: ${{ github.workspace }}/server
+          SSHTAC_SERVER_DIR: ${{ github.workspace }}/sysx-sentry
         run: |
           cp -R tests "$RUNNER_TEMP/tests"
           cd "$RUNNER_TEMP"

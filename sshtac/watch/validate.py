@@ -1,6 +1,6 @@
 """Client-side validation of everything the model proposes in watch mode.
 
-The same rules as the server helper (server/sysx-agent), applied in sshtac
+The same rules as the server helper (sysx-sentry/sysx-agent), applied in sshtac
 before anything is sent: a proposal becomes a fixed list of helper words, or it
 is rejected with a reason. Nothing the model writes reaches the server
 except through `check_action` / `check_query`.

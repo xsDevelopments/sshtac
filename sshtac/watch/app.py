@@ -355,7 +355,7 @@ class WatchApp:
         if res.code != 0 or info.get("result") != "ok":
             detail = (res.stderr or res.stdout).strip().splitlines()
             self.say(f"connection test failed: {detail[-1] if detail else info.get('detail')}", "red")
-            self.say("Check that sysx-agent is installed on the server (server/install.sh), the agent key is in its "
+            self.say("Check that sysx-agent is installed on the server (sysx-sentry/install.sh), the agent key is in its "
                      "authorized_keys, and you have accepted the host key (ssh once by hand).", "dim")
             return False
         self.say(f"connected: sysx-agent {info.get('version', '?')}, paused={info.get('paused')}, "

@@ -240,13 +240,13 @@ traffic, firewall changes, file integrity, services, outbound connections.
 ### One-time setup
 
 1. Install `sysx-agent` on the server and give it the agent key (full details in
-   [server/README.md](server/README.md)):
+   [sysx-sentry/README.md](sysx-sentry/README.md)):
 
    ```bash
    # on the sshtac host, once
    ssh-keygen -t ed25519 -f ~/.ssh/sshtac-agent -C sshtac-agent -N ""
-   # on the server
-   sudo ./server/install.sh --management "<sshtac host IP> <VPN range>" --pubkey sshtac-agent.pub
+   # on the server, with the repo's sysx-sentry/ folder copied to ~/sysx-sentry
+   cd ~/sysx-sentry && sudo ./install.sh --management "<sshtac host IP> <VPN range>" --pubkey sshtac-agent.pub
    # back on the sshtac host: accept the host key and check it works
    ssh -i ~/.ssh/sshtac-agent sysx-agent@server status
    ```
@@ -574,7 +574,7 @@ test plan, run against a throwaway SSH container, is in [TESTING.md](TESTING.md)
 | `ipc.py`, `runtime.py`, `tmuxctl.py`, `audit.py`, `config.py` | plumbing |
 | `watch/` | watch mode: `profile.py`, `validate.py`, `stream.py`, `helper.py`, `agent.py`, `engine.py`, `runs.py`, `replay.py`, `app.py` (tmux) |
 | `prompts/watch-mode.md` | watch mode's system prompt (versioned; its hash is in every run header) |
-| `server/` (repo root) | `sysx-agent` and its installer, for the monitored servers |
+| `sysx-sentry/` (repo root) | `sysx-agent` and its installer, for the monitored servers |
 
 ## License
 

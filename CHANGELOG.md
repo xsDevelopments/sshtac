@@ -4,11 +4,12 @@
 
 Watch mode is a manually started, bounded autonomous mode. It monitors one server and can take a
 small set of typed defensive actions, while staying visible and interruptible in the tmux session.
-See the README's "Watch mode" section and `server/README.md`.
+See the README's "Watch mode" section and `sysx-sentry/README.md`.
 
 ### Added
 
-- **Server side (`server/`).**
+- **Server side (`sysx-sentry/`).** Copy this folder to each monitored server (as
+  `~/sysx-sentry`, say) and run its `install.sh`.
   - `sysx-agent` is the forced command for the sshtac agent key. It parses requests strictly with
     no shell, and checks the never-block list, protected processes and users, and TTL bounds. Its
     nftables blocks expire, and its isolation always keeps the management path open.

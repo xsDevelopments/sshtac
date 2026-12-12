@@ -1,4 +1,4 @@
-"""Server-side helper (server/sysx-agent): parsing, never-block, redaction,
+"""Server-side helper (sysx-sentry/sysx-agent): parsing, never-block, redaction,
 pause, isolation guard and the diagnostic framing. Nothing here needs root."""
 
 import importlib.machinery
@@ -16,7 +16,7 @@ from unittest import mock
 
 def _server_dir() -> Path | None:
     env = os.environ.get("SSHTAC_SERVER_DIR")
-    for cand in ([Path(env)] if env else []) + [Path(__file__).resolve().parent.parent / "server"]:
+    for cand in ([Path(env)] if env else []) + [Path(__file__).resolve().parent.parent / "sysx-sentry"]:
         if (cand / "sysx-agent").is_file():
             return cand
     return None
@@ -33,7 +33,7 @@ def load_agent():
     return mod
 
 
-@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class AgentCase(unittest.TestCase):
     def setUp(self):
         self.a = load_agent()
@@ -331,7 +331,7 @@ def _nft_check_cmd() -> list[str] | None:
     return ["unshare", "-rn", nft, "-c", "-f", "-"] if probe.returncode == 0 else None
 
 
-@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestInstallIsolateRules(unittest.TestCase):
     """install.sh --print-isolate: the rules isolate_host loads. A "}" inside
     ${v4:+...} once ended the expansion early and broke every install."""
@@ -382,7 +382,7 @@ class TestInstallIsolateRules(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
 
 
-@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestDiagnosticProcessFilter(unittest.TestCase):
     """The processes check: its own ps, and CPU figures of just-started
     processes, are not news. The first live run reported its own ps."""
@@ -413,7 +413,7 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
         self.assertEqual(flagged, ["701", "702", "703", "705"])
 
 
-@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestFirewallHashIgnoresBans(unittest.TestCase):
     """privread nfthash: fail2ban bans (either backend) and sysx-agent blocks
     don't change it; real rule changes do. Runs nft in a user + network
