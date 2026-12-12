@@ -482,5 +482,43 @@ table inet sysx_agent {
                 self.assertEqual(hashes[i + 1] != hashes[i], changes)
 
 
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
+class TestInstallWritesKeys(unittest.TestCase):
+    """install.sh rewrites the agent's authorized_keys on every run, so a new
+    --management reaches from= (a re-run once kept the old addresses)."""
+
+    K1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOne1111111111111111111111111111111111111111 sshtac-agent"
+    K2 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITwo2222222222222222222222222222222222222222 other"
+    OPTS = 'command="/usr/local/bin/sysx-agent",restrict,from='
+
+    def run_keys(self, ak: Path, mgmt: str, pubkey: Path | None = None) -> str:
+        import subprocess
+
+        cmd = ["bash", str(SERVER / "install.sh"), "--write-keys", str(ak), "--management", mgmt]
+        if pubkey:
+            cmd += ["--pubkey", str(pubkey)]
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def test_rewrites_from_dedupes_and_restricts(self):
+        with tempfile.TemporaryDirectory() as d:
+            ak, k1, k2 = Path(d, "ak"), Path(d, "k1.pub"), Path(d, "k2.pub")
+            k1.write_text(self.K1 + "\n")
+            k2.write_text(self.K2 + "\n")
+            ak.write_text(f'{self.OPTS}"139.99.88.92,202.171.191.188" {self.K1}\n')
+            self.assertEqual(self.run_keys(ak, "103.230.159.78 202.171.191.188"), "1")
+            self.assertEqual(ak.read_text(), f'{self.OPTS}"103.230.159.78,202.171.191.188" {self.K1}\n')
+            self.assertEqual(self.run_keys(ak, "103.230.159.78", k1), "1")  # no duplicate
+            with ak.open("a") as f:
+                f.write(f"# a note\n{self.K2}\n")  # unrestricted, added by hand
+            self.assertEqual(self.run_keys(ak, "103.230.159.78"), "2")
+            self.assertEqual(ak.read_text().splitlines(),
+                             [f'{self.OPTS}"103.230.159.78" {self.K1}', f'{self.OPTS}"103.230.159.78" {self.K2}'])
+            fresh = Path(d, "fresh")
+            self.assertEqual(self.run_keys(fresh, "1.2.3.4", k1), "1")
+            self.assertEqual(fresh.read_text(), f'{self.OPTS}"1.2.3.4" {self.K1}\n')
+
+
 if __name__ == "__main__":
     unittest.main()

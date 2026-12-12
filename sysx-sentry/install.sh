@@ -33,6 +33,7 @@ PUBKEY=""
 SSH_PORT=22
 UNINSTALL=0
 PRINT_ISOLATE=0
+WRITE_KEYS=""
 while [ $# -gt 0 ]; do
     case "$1" in
     --management) MGMT=${2:?}; shift 2 ;;
@@ -40,6 +41,7 @@ while [ $# -gt 0 ]; do
     --ssh-port) SSH_PORT=${2:?}; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --print-isolate) PRINT_ISOLATE=1; shift ;;
+    --write-keys) WRITE_KEYS=${2:?}; shift 2 ;;
     -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -84,8 +86,46 @@ isolate_rules() {
     echo "}"
 }
 
+# write_keys FILE: rewrite the agent's authorized_keys. Every key in it (and the
+# --pubkey one, if new) gets the current forced command and from= list, so a
+# changed --management takes effect and no key can run anything else.
+# Prints how many keys the file now holds.
+write_keys() {
+    local opts='command="/usr/local/bin/sysx-agent",restrict'
+    local from
+    from=$(echo $MGMT | tr ' ' ',')
+    [ -n "$from" ] && opts="$opts,from=\"$from\""
+    python3 -c '
+import os, re, sys
+path, opts, newkey_file = sys.argv[1:4]
+key_re = re.compile(r"(?:^|\s)((?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-\S+@openssh\.com) [A-Za-z0-9+/=]+(?: .*)?)$")
+keys, seen = [], set()
+def add(line):
+    m = key_re.search(line.strip())
+    if m and m.group(1).split()[1] not in seen:
+        seen.add(m.group(1).split()[1])
+        keys.append(m.group(1))
+if os.path.exists(path):
+    for line in open(path):
+        if line.strip() and not line.lstrip().startswith("#"):
+            add(line)
+if newkey_file:
+    add(open(newkey_file).readline())
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    for k in keys:
+        f.write(f"{opts} {k}\n")
+os.replace(tmp, path)
+print(len(keys))
+' "$1" "$opts" "${PUBKEY:-}"
+}
+
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+if [ -n "$WRITE_KEYS" ]; then  # test hook: no root needed; touches only that file
+    write_keys "$WRITE_KEYS"
+    exit 0
+fi
 if [ "$PRINT_ISOLATE" = 1 ]; then
     [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "--ssh-port must be a number"
     isolate_rules
@@ -266,13 +306,13 @@ FROM=$(printf '%s\n' $MGMT | paste -sd, -)
 if [ -n "$PUBKEY" ]; then
     key=$(head -1 "$PUBKEY")
     [[ "$key" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/=]+ ]] || die "$PUBKEY does not look like a public key"
-    install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$STATE/.ssh"
-    AK="$STATE/.ssh/authorized_keys"
-    touch "$AK"
-    grep -qF "$(echo "$key" | cut -d' ' -f2)" "$AK" || echo "$LINE_OPTS $key" >> "$AK"
-    chown "$USER_NAME:$USER_NAME" "$AK"; chmod 0600 "$AK"
-    say "added the agent key to $AK"
 fi
+install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$STATE/.ssh"
+AK="$STATE/.ssh/authorized_keys"
+n=$(write_keys "$AK")
+chown "$USER_NAME:$USER_NAME" "$AK"; chmod 0600 "$AK"
+say "$AK: $n agent key(s), each limited to sysx-agent${FROM:+ from $FROM}"
+[ "$n" -gt 0 ] || say "warning: no agent key yet: run install.sh again with --pubkey FILE"
 
 # ----------------------------------------------------------------- done
 say "installed. Checks:"
