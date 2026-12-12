@@ -277,6 +277,30 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(eng.reject("A1"), "rejected A1")
         self.assertEqual(list(eng.held), ["A2"])
 
+    def test_same_target_is_held_once(self):
+        # Overnight the same scanner came back while its block waited: four
+        # held blocks for one IP, each run again when approved.
+        eng, log, _, _ = make_engine(profile(autonomy="propose"))
+        for i, ttl in enumerate((3600, 3600, 14400)):
+            eng.handle_delta(report(f"failed logins: {20 + i}\nFAKE_ACTION block_ip 198.51.100.9 {ttl}", rid=f"aaaa000{i}"))
+        eng.handle_delta(report("FAKE_ACTION block_ip 198.51.100.10 3600", rid="bbbb0000", triggered="web"))
+        self.assertEqual(list(eng.held), ["A1", "A4"])
+        self.assertEqual([e["waiting"] for e in log.of("action_duplicate")], ["A1", "A1"])
+        self.assertEqual(eng.summary()["actions"]["held"], 2)
+
+    def test_approving_an_already_blocked_ip_does_not_run_it_again(self):
+        eng, log, _, _ = make_engine(profile(autonomy="propose"))
+        eng.handle_delta(report("FAKE_ACTION block_ip 198.51.100.9 3600"))
+        self.assertEqual(list(eng.held), ["A1"])
+        eng.state.autonomy = "auto"  # e.g. /breaker reset; the attacker comes back
+        eng.handle_delta(report("FAKE_ACTION block_ip 198.51.100.9 600", rid="bbbb0000"))
+        blocks = [c for c in eng.helper.calls if c[:2] == ["action", "block_ip"]]
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(eng.approve("A1"), "A1: already blocked by A2")
+        self.assertEqual(len([c for c in eng.helper.calls if c[:2] == ["action", "block_ip"]]), 1)
+        self.assertEqual(log.of("action_skipped")[0]["reason"], "already blocked by A2")
+        self.assertEqual(eng.held, {})
+
     def test_shadow_never_executes_or_proposes(self):
         eng, log, _, _ = make_engine(P.load("shadow"))
         eng.handle_delta(report("FAKE_ACTION block_ip 198.51.100.9\nFAKE_ACTION isolate_host\nFAKE_QUERY conns"))

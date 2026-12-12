@@ -353,11 +353,23 @@ class Engine:
         self.log("action_rejected", action_id=aid, verb=verb, args=args, reason=why, report_id=report_id)
         self.notify("red", f"  rejected proposal {aid} ({verb} {args}): {why}")
 
+    @staticmethod
+    def _target(words: list[str]) -> tuple[str, str]:
+        """What an action acts on: (verb, target). TTLs and reasons don't count."""
+        return words[1], (words[2] if len(words) > 2 else "")
+
     def _hold(self, aid: str, verb: str, words: list[str], reason: str, report_id: str, report_at: float, why: str) -> None:
         h = Held(aid, verb, words, reason, report_id, report_at, self.clock(), why)
         with self._lock:
-            self.held[aid] = h
-            self.state.counts["held"] += 1
+            # The same attacker comes back while a proposal waits: one is enough.
+            waiting = next((o.id for o in self.held.values() if self._target(o.words) == self._target(words)), None)
+            if not waiting:
+                self.held[aid] = h
+                self.state.counts["held"] += 1
+        if waiting:
+            self.log("action_duplicate", action_id=aid, words=words, reason=reason, waiting=waiting, report_id=report_id)
+            self.notify("dim", f"  {aid}: {' '.join(words[1:])} is already waiting as {waiting}")
+            return
         self.log("action_held", action_id=aid, verb=verb, words=words, reason=reason, why=why, report_id=report_id)
         self.notify("boldyellow", f"  HELD {aid}: {' '.join(words[1:])} ({why}). F8 approve · F12 reject")
         self._changed()
@@ -415,6 +427,15 @@ class Engine:
                 self.held[h.id] = h
                 return "watch mode is paused: resume first (Shift+F9 or /resume)"
         self.log("action_approved", action_id=h.id, words=h.words)
+        if h.verb == "block_ip":
+            with self._lock:
+                prior = self.state.blocks.get(h.words[2])
+                active = prior if prior and prior["until"] > self.clock() else None
+            if active:
+                self.log("action_skipped", action_id=h.id, words=h.words, reason=f"already blocked by {active['action_id']}")
+                self.notify("dim", f"  {h.id}: {h.words[2]} is already blocked by {active['action_id']}; not run again")
+                self._changed()
+                return f"{h.id}: already blocked by {active['action_id']}"
         self.execute(h.id, h.verb, h.words, h.reason, h.report_id, h.report_at, origin="approved")
         return f"approved {h.id}"
 
