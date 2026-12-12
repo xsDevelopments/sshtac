@@ -7,7 +7,8 @@
 #   hashes     sha256 of identity, sudo, ssh, cron and systemd unit files
 #   ss         ss -tunap (socket owners need root)
 #   fail2ban   fail2ban-client status for every jail
-#   nfthash    hash of the ruleset, excluding sysx-agent's own tables
+#   nfthash    hash of the ruleset's rules, excluding sysx-agent's own tables,
+#              set elements and the per-ban rules in fail2ban's f2b-* chains
 #
 # It reads only; it takes no other input.
 set -u
@@ -44,11 +45,20 @@ fail2ban)
     fi
     ;;
 nfthash)
-    nft list ruleset 2>/dev/null | awk '
+    # The rules, not the banned addresses: -t leaves out set elements, and the
+    # rules inside fail2ban's f2b-* chains (its iptables backend adds one per
+    # ban) are skipped. A chain's header and hook/policy line still count, as
+    # do the rules that jump into it.
+    nft -t list ruleset 2>/dev/null | awk '
         /^table inet sysx_agent /   {skip=1}
         /^table inet sysx_isolate / {skip=1}
         /^table / && !/sysx_/       {skip=0}
-        !skip' | sha256sum | cut -d" " -f1
+        skip                        {next}
+        $1 == "chain" && $2 ~ /^f2b-/ {f2b=1; print; next}
+        f2b && $1 == "}"            {f2b=0; print; next}
+        f2b && $1 == "type"         {print; next}
+        f2b                         {next}
+        {print}' | sha256sum | cut -d" " -f1
     ;;
 *)
     echo "usage: sysx-agent-privread hashes|ss|fail2ban|nfthash" >&2

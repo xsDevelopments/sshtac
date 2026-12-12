@@ -413,5 +413,74 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
         self.assertEqual(flagged, ["701", "702", "703", "705"])
 
 
+@unittest.skipIf(SERVER is None, "server/ not found (set SSHTAC_SERVER_DIR)")
+class TestFirewallHashIgnoresBans(unittest.TestCase):
+    """privread nfthash: fail2ban bans (either backend) and sysx-agent blocks
+    don't change it; real rule changes do. Runs nft in a user + network
+    namespace, so it needs no root and touches no real firewall."""
+
+    RULES = """\
+table inet f2b-table {
+    set addr-set-sshd {
+        type ipv4_addr
+        elements = { 1.2.3.4, 5.6.7.8 }
+    }
+    chain f2b-chain {
+        type filter hook input priority filter - 1; policy accept;
+        tcp dport 22 ip saddr @addr-set-sshd reject
+    }
+}
+table ip filter {
+    chain INPUT {
+        type filter hook input priority 0; policy accept;
+        tcp dport 22 jump f2b-sshd
+    }
+    chain f2b-sshd {
+        ip saddr 9.9.9.9 reject
+        return
+    }
+}
+table inet sysx_agent {
+    set block4 { type ipv4_addr; flags timeout; }
+}
+"""
+    # (what, nft command, should the hash change?)
+    STEPS = [
+        ("nft backend ban", "add element inet f2b-table addr-set-sshd { 10.0.0.1 }", False),
+        ("nft backend unban", "delete element inet f2b-table addr-set-sshd { 1.2.3.4 }", False),
+        ("iptables backend ban", "add rule ip filter f2b-sshd ip saddr 10.9.9.9 reject", False),
+        ("sysx-agent block", "add element inet sysx_agent block4 { 198.51.100.9 timeout 60s }", False),
+        ("new open port", "add rule ip filter INPUT tcp dport 8080 accept", True),
+        ("policy change", "chain ip filter INPUT { policy drop; }", True),
+        ("fail2ban table deleted", "delete table inet f2b-table", True),
+    ]
+
+    def test_bans_ignored_real_changes_caught(self):
+        import shlex
+        import shutil
+        import subprocess
+
+        nft = shutil.which("nft") or "/usr/sbin/nft"
+        if not (shutil.which("unshare") and Path(nft).exists()):
+            self.skipTest("needs nftables and unshare")
+        if subprocess.run(["unshare", "-rn", nft, "list", "ruleset"], capture_output=True).returncode:
+            self.skipTest("unprivileged user namespaces are not available")
+        with tempfile.TemporaryDirectory() as d:
+            rules = Path(d, "rules.nft")
+            rules.write_text(self.RULES)
+            script = [f"nft -f {shlex.quote(str(rules))}",
+                      f"h() {{ bash {shlex.quote(str(SERVER / 'sysx-agent-privread'))} nfthash; }}", "h"]
+            for _, cmd, _ in self.STEPS:
+                script += [f"nft {shlex.quote(cmd)}", "h"]
+            p = subprocess.run(["unshare", "-rn", "bash", "-ec", "\n".join(script)], capture_output=True, text=True,
+                               timeout=60, env={**os.environ, "PATH": f"{Path(nft).parent}:/usr/bin:/bin"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        hashes = p.stdout.split()
+        self.assertEqual(len(hashes), len(self.STEPS) + 1, p.stdout)
+        for i, (what, _, changes) in enumerate(self.STEPS):
+            with self.subTest(what):
+                self.assertEqual(hashes[i + 1] != hashes[i], changes)
+
+
 if __name__ == "__main__":
     unittest.main()
