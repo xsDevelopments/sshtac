@@ -415,8 +415,8 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestFirewallHashIgnoresBans(unittest.TestCase):
-    """privread nfthash: fail2ban bans (either backend) and sysx-agent blocks
-    don't change it; real rule changes do. Runs nft in a user + network
+    """privread nfthash: fail2ban bans (either backend), sysx-agent blocks and
+    packet counters don't change it; real rule changes do. Runs nft in a user + network
     namespace, so it needs no root and touches no real firewall."""
 
     RULES = """\
@@ -450,6 +450,9 @@ table inet sysx_agent {
         ("nft backend unban", "delete element inet f2b-table addr-set-sshd { 1.2.3.4 }", False),
         ("iptables backend ban", "add rule ip filter f2b-sshd ip saddr 10.9.9.9 reject", False),
         ("sysx-agent block", "add element inet sysx_agent block4 { 198.51.100.9 timeout 60s }", False),
+        ("new rule with a counter (ufw-style)", "add rule ip filter INPUT iif lo counter accept", True),
+        # Counter values change with every packet; they are not a rule change.
+        ("traffic moves the counters", "!ping -c 2 -q 127.0.0.1 >/dev/null", False),
         ("new open port", "add rule ip filter INPUT tcp dport 8080 accept", True),
         ("policy change", "chain ip filter INPUT { policy drop; }", True),
         ("fail2ban table deleted", "delete table inet f2b-table", True),
@@ -465,13 +468,15 @@ table inet sysx_agent {
             self.skipTest("needs nftables and unshare")
         if subprocess.run(["unshare", "-rn", nft, "list", "ruleset"], capture_output=True).returncode:
             self.skipTest("unprivileged user namespaces are not available")
+        if not (shutil.which("ping") and shutil.which("ip")):
+            self.skipTest("needs ping and ip")
         with tempfile.TemporaryDirectory() as d:
             rules = Path(d, "rules.nft")
             rules.write_text(self.RULES)
-            script = [f"nft -f {shlex.quote(str(rules))}",
+            script = ["ip link set lo up", f"nft -f {shlex.quote(str(rules))}",
                       f"h() {{ bash {shlex.quote(str(SERVER / 'sysx-agent-privread'))} nfthash; }}", "h"]
             for _, cmd, _ in self.STEPS:
-                script += [f"nft {shlex.quote(cmd)}", "h"]
+                script += [cmd[1:] if cmd.startswith("!") else f"nft {shlex.quote(cmd)}", "h"]
             p = subprocess.run(["unshare", "-rn", "bash", "-ec", "\n".join(script)], capture_output=True, text=True,
                                timeout=60, env={**os.environ, "PATH": f"{Path(nft).parent}:/usr/bin:/bin"})
         self.assertEqual(p.returncode, 0, p.stderr)

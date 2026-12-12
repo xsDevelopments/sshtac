@@ -230,6 +230,10 @@ else
     say "warning: chattr +a not supported here; the audit log is not append-only"
 fi
 
+# The firewall check's stored fingerprint: how it is computed can change
+# between versions, and a stale one would report a change that isn't there.
+rm -f "$STATE/prev/nfthash"
+
 # ----------------------------------------------------------------- nftables
 say "nftables: table inet sysx_agent (blocks with timeouts)"
 cat > "$CONF/sysx-agent.nft" <<'EOF'

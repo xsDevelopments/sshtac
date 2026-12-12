@@ -8,7 +8,8 @@
 #   ss         ss -tunap (socket owners need root)
 #   fail2ban   fail2ban-client status for every jail
 #   nfthash    hash of the ruleset's rules, excluding sysx-agent's own tables,
-#              set elements and the per-ban rules in fail2ban's f2b-* chains
+#              counter values, set elements and the per-ban rules in
+#              fail2ban's f2b-* chains
 #
 # It reads only; it takes no other input.
 set -u
@@ -45,11 +46,12 @@ fail2ban)
     fi
     ;;
 nfthash)
-    # The rules, not the banned addresses: -t leaves out set elements, and the
-    # rules inside fail2ban's f2b-* chains (its iptables backend adds one per
-    # ban) are skipped. A chain's header and hook/policy line still count, as
-    # do the rules that jump into it.
-    nft -t list ruleset 2>/dev/null | awk '
+    # The rules, not what they have seen: -s leaves out counter values (ufw and
+    # iptables rules count every packet), -t leaves out set elements (banned
+    # addresses), and the rules inside fail2ban's f2b-* chains (its iptables
+    # backend adds one per ban) are skipped. A chain's header and hook/policy
+    # line still count, as do the rules that jump into it.
+    nft -s -t list ruleset 2>/dev/null | awk '
         /^table inet sysx_agent /   {skip=1}
         /^table inet sysx_isolate / {skip=1}
         /^table / && !/sysx_/       {skip=0}
