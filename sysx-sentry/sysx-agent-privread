@@ -1,0 +1,69 @@
+#!/bin/bash
+# sysx-agent-privread: the few root-only reads the diagnostic loop needs.
+#
+# Installed root-owned at /usr/local/lib/sysx-agent/sysx-agent-privread and
+# allowed to the sysx-agent user through sudo with one fixed argument each:
+#
+#   hashes     sha256 of identity, sudo, ssh, cron and systemd unit files
+#   ss         ss -tunap (socket owners need root)
+#   fail2ban   fail2ban-client status for every jail
+#   nfthash    hash of the ruleset's rules, excluding sysx-agent's own tables,
+#              counter values, set elements and the per-ban rules in
+#              fail2ban's f2b-* chains
+#
+# It reads only; it takes no other input.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+case "${1:-}" in
+hashes)
+    {
+        ls -1 /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers \
+            /etc/ssh/sshd_config /etc/crontab /etc/ld.so.preload 2>/dev/null
+        find /etc/sudoers.d /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly \
+            /etc/cron.monthly /var/spool/cron /etc/ssh/sshd_config.d \
+            /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system \
+            -maxdepth 3 -type f 2>/dev/null
+        getent passwd | awk -F: '$6 != "" {print $6 "/.ssh/authorized_keys"; print $6 "/.ssh/authorized_keys2"}' \
+            | while read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done
+        find /root/.ssh -maxdepth 1 -name 'authorized_keys*' -type f 2>/dev/null
+    } | sort -u | while read -r f; do sha256sum -- "$f" 2>/dev/null; done
+    # /usr/bin and /usr/sbin: names, sizes and mtimes (hashing every binary each
+    # cycle would be too slow).
+    find /usr/bin /usr/sbin /bin /sbin -maxdepth 1 -type f -printf 'BIN %p %s %T@\n' 2>/dev/null | sort
+    ;;
+ss)
+    ss -Htunap 2>/dev/null
+    ;;
+fail2ban)
+    if command -v fail2ban-client >/dev/null 2>&1; then
+        jails=$(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' ')
+        for j in $jails; do
+            fail2ban-client status "$j" 2>/dev/null | sed "s/^/[$j] /"
+        done
+    else
+        echo "fail2ban not installed"
+    fi
+    ;;
+nfthash)
+    # The rules, not what they have seen: -s leaves out counter values (ufw and
+    # iptables rules count every packet), -t leaves out set elements (banned
+    # addresses), and the rules inside fail2ban's f2b-* chains (its iptables
+    # backend adds one per ban) are skipped. A chain's header and hook/policy
+    # line still count, as do the rules that jump into it.
+    nft -s -t list ruleset 2>/dev/null | awk '
+        /^table inet sysx_agent /   {skip=1}
+        /^table inet sysx_isolate / {skip=1}
+        /^table / && !/sysx_/       {skip=0}
+        skip                        {next}
+        $1 == "chain" && $2 ~ /^f2b-/ {f2b=1; print; next}
+        f2b && $1 == "}"            {f2b=0; print; next}
+        f2b && $1 == "type"         {print; next}
+        f2b                         {next}
+        {print}' | sha256sum | cut -d" " -f1
+    ;;
+*)
+    echo "usage: sysx-agent-privread hashes|ss|fail2ban|nfthash" >&2
+    exit 2
+    ;;
+esac

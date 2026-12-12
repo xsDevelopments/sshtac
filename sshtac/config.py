@@ -54,7 +54,7 @@ DEFAULTS: dict[str, Any] = {
     "keys": {
         # Clear of sshTIK's F1 F2 F4 F5 F6, and of F1/F10/F11 in GNOME Terminal
         # and xfce4-terminal (help, menu, full screen).
-        "send_selection": "F9",  # copy mode
+        "send_selection": "S-F7",  # copy mode (was F9 before 0.4.0)
         "send_results": "F7",
         "approve": "F8",
         "reject": "F12",
@@ -64,6 +64,9 @@ DEFAULTS: dict[str, Any] = {
         "copy_output": "S-F5",  # copy shell output since your last command (not sent)
         "paste": "S-F6",  # paste the last copy into the pane you clicked
         "approve_auto": "S-F8",  # approve, then let the AI continue (see [auto])
+        "watch": "F9",  # watch mode: open the launcher, or switch to/from its window
+        "watch_pause": "S-F9",  # watch mode: pause / resume
+        "watch_stop": "C-F9",  # watch mode: stop and show the run summary
     },
     "auto": {
         # approve_auto runs up to this many commands in a row, the one you
@@ -108,9 +111,11 @@ LABELS_OPTION = "@sshtac_key_labels"  # tmux server option: the labels of the ke
 
 def key_label(key: str) -> str:
     """How to show a tmux key name to a person."""
+    if not key:
+        return "(unbound)"
     if key in KEY_LABELS:
         return KEY_LABELS[key]
-    return re.sub(r"^S-(F\d+)$", r"Shift+\1", key)
+    return re.sub(r"^C-(F\d+)$", r"Ctrl+\1", re.sub(r"^S-(F\d+)$", r"Shift+\1", key))
 EXAMPLE = Path(__file__).with_name("config.example.toml")
 MAX_NAME = 40
 DEFAULT_NAME = "AI CHAT"
@@ -164,6 +169,7 @@ class Config:
     keys: dict[str, str]
     raw: dict[str, Any]
     source: str | None = None  # the file loaded, if any
+    warnings: tuple[str, ...] = ()  # shown when sshtac starts
 
     @property
     def key_labels(self) -> dict[str, str]:
@@ -204,20 +210,46 @@ class Config:
         )
 
 
+WATCH_KEYS = ("watch", "watch_pause", "watch_stop")
+
+
+def _yield_watch_keys(data: dict[str, Any], user_keys: dict[str, Any]) -> list[str]:
+    """A key you bound yourself wins over a watch-mode default added in 0.4.0:
+    that watch key is left unbound (and you're told), never silently taken."""
+    warnings = []
+    keys = data["keys"]
+    for name in WATCH_KEYS:
+        if name in user_keys:
+            continue
+        clash = [k for k, v in user_keys.items() if v == keys[name] and k not in ("send_selection", name)]
+        if clash:
+            warnings.append(
+                f"keys.{name} ({key_label(keys[name])}) is not bound: your config uses {key_label(keys[name])} "
+                f"for {clash[0]}. Set keys.{name} to another key, or move {clash[0]} "
+                f"(its default is {key_label(DEFAULTS['keys'][clash[0]])})."
+            )
+            keys[name] = ""
+    return warnings
+
+
 def load(path: Path | None = None) -> Config:
     data = copy.deepcopy(DEFAULTS)
     path = path or config_path()
+    warnings: list[str] = []
     if path.exists():
         with path.open("rb") as f:
             try:
-                _merge(data, tomllib.load(f))
+                user = tomllib.load(f)
             except tomllib.TOMLDecodeError as e:
                 raise ConfigError(f"{path}: {e}") from None
+        _merge(data, user)
+        user_keys = user.get("keys") if isinstance(user.get("keys"), dict) else {}
+        warnings = _yield_watch_keys(data, user_keys)
     if m := os.environ.get("SSHTAC_MODEL"):
         data["model"] = m
     if s := os.environ.get("SSHTAC_TMUX_SOCKET"):
         data["tmux"]["socket_name"] = s
-    cfg = from_dict(data)
+    cfg = dataclasses.replace(from_dict(data), warnings=tuple(warnings))
     return dataclasses.replace(cfg, source=str(path)) if path.exists() else cfg
 
 
@@ -228,12 +260,16 @@ def from_dict(data: dict[str, Any]) -> Config:
     for name, key in data["keys"].items():
         if isinstance(key, str) and key in _KEY_ALIASES:
             key = data["keys"][name] = _KEY_ALIASES[key]
+        if key == "" and name in WATCH_KEYS:
+            continue  # unbound
         if not _KEY_RE.fullmatch(key):
             raise ConfigError(
                 f"keys.{name} = {key!r}: use a function key (F1-F24), 'BTab' (Shift+Tab) or a "
                 f"key with a modifier such as 'M-a', 'C-a' or 'S-F7'"
             )
-    used = list(data["keys"].values())
+    # send_selection is bound in copy mode only, so it may share a key with a
+    # root-table action (e.g. F9 in a selection sends it, F9 elsewhere is watch).
+    used = [v for n, v in data["keys"].items() if n != "send_selection" and v]
     if dupes := sorted({k for k in used if used.count(k) > 1}):
         raise ConfigError(f"keys: {', '.join(dupes)} is bound to more than one action")
     if not isinstance(t["clipboard"], str) or not t["clipboard"].strip():

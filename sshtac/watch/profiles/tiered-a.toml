@@ -1,0 +1,30 @@
+# Watch-mode profile: tiered autonomy. Blocks and unblocks run on their own;
+# killing processes, ending sessions and isolating the host wait for a human.
+# Copy to ~/.config/sshtac/profiles/ and edit, or edit it in the F9 launcher.
+name = "tiered-a"
+description = "Auto-contain with blocks; everything heavier needs approval"
+autonomy = "auto"            # auto | propose | shadow
+model = "claude-sonnet-5-5"
+effort = "low"               # low | medium | high | xhigh | max (replaces a thinking budget)
+thinking = "adaptive"        # adaptive | off
+max_output_tokens = 2000
+max_query_rounds = 3
+poll_interval = 60
+block_ttl_default = 3600
+spend_ceiling_usd = 5.0
+duration_hours = 0.0         # 0 = until stopped
+objectives = """
+Prioritise SSH brute force and unexpected privilege use.
+"""
+
+[policy]
+block_ip = "auto"
+unblock_ip = "auto"
+kill_pid = "approve"
+revoke_session = "approve"
+isolate_host = "approve"
+
+[circuit_breaker]
+max_actions_per_hour = 10
+max_repeat_invocations = 3
+page_command = ""            # e.g. "notify-sysadmins --run {run_id} --host {host} --reason {reason}"

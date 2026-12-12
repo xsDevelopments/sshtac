@@ -98,9 +98,9 @@ chat. Plain Tab still completes `/etc/` in the shell.
 **T6 F7 results buffer.** In the shell run `echo one`, press **F7**; run `echo two`, press **F7**.
 Expect: the first send contains `one`. The second contains `two` but not `one` (the marker moved).
 
-**T7 F9 selection.** Drag over part of a line in the shell pane, release, press **F9**.
-Expect: the highlight stays until F9. Only the selected text is sent (check with `/sent`). Dragging
-never selects into other panes. F9 with nothing selected shows "Select text first…".
+**T7 Shift+F7 selection.** Drag over part of a line in the shell pane, release, press **Shift+F7**.
+Expect: the highlight stays until Shift+F7. Only the selected text is sent (check with `/sent`).
+Dragging never selects into other panes. Shift+F7 with nothing selected shows "Select text first…".
 
 **T7b Comment with output.** Type `what does this mean?` in the chat but don't press Enter. In the
 shell run `ls /nonexistent`, then press **F7**.
@@ -280,6 +280,121 @@ Expect: a count of replayed commands, then "stricter" groups headed by a policy 
 groups headed by "AI said X, local check says Y", each command with its log and time. T13's
 `curl … | bash` appears under stricter. Add `destructive_patterns = ['\buptime\b']` to the config,
 run it again: the note names the config file and any `uptime` proposals move to stricter.
+
+## Watch mode (0.4.0)
+
+These need a disposable server you can attack: the container below, or a throwaway VM. **Never a
+real server.** The automated suite covers most of the logic without one:
+
+- `tests/test_watch.py`: profiles, validator, parser, engine, replay and injection fixtures;
+- `tests/test_sysx_agent.py`: the helper's parsing, never-block, redaction, pause and framing;
+- `tests/test_integration_watch.py`: F9 → launcher → run → approve → pause → stop in real tmux, with
+  a fake `ssh`.
+
+### W0. A test server with sysx-agent
+
+Containers share the host's kernel, so nftables rules made inside one need `--cap-add NET_ADMIN`
+and live in the container's network namespace only. Without systemd running, `loginctl` (used by
+`revoke_session`) does nothing; use a VM for that test.
+
+Write this `Dockerfile` in an empty directory, next to a copy of the repo's `sysx-sentry/` directory:
+
+```dockerfile
+FROM debian:13
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-server sudo nftables python3 procps iproute2 e2fsprogs systemd \
+ && mkdir -p /run/sshd \
+ && useradd -m -s /bin/bash admin && echo 'admin:admin' | chpasswd
+COPY sysx-sentry /opt/sysx-sentry
+CMD ["/usr/sbin/sshd", "-D", "-e"]
+```
+
+Then:
+
+```bash
+docker build -t sysx-lab .
+docker run -d --rm --name sysx-lab --cap-add NET_ADMIN -p 127.0.0.1:2223:22 sysx-lab
+ssh-keygen -t ed25519 -f ~/.ssh/sshtac-agent -C sshtac-agent -N ""   # once
+docker cp ~/.ssh/sshtac-agent.pub sysx-lab:/tmp/agent.pub
+# The container sees the host as the Docker gateway: that is the management path here.
+GW=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' sysx-lab)
+docker exec sysx-lab /opt/sysx-sentry/install.sh --management "$GW" --pubkey /tmp/agent.pub
+ssh -p 2223 -i ~/.ssh/sshtac-agent sysx-agent@127.0.0.1 status      # accept the host key
+```
+
+Expect: `install.sh` ends with a `SYSX RESULT {"result": "ok", ...}` status line, and `status` from
+the sshtac host prints the same. `chattr +a` may say "not supported" on overlayfs; that's expected
+in a container. Below, `A` stands for `ssh -p 2223 -i ~/.ssh/sshtac-agent sysx-agent@127.0.0.1`.
+
+**W1 The key can run nothing else.** Run `A id`, `A 'status; id'`, `A bash`, and `A` with no command.
+Expect: each prints `SYSX RESULT {"result": "rejected", ...}` (or the login is refused). Each one
+shows up as `rejected` in `/var/log/sysx-agent/audit.log` in the container.
+
+**W2 Never-block.** Run `A action block_ip $GW 600` and `A action block_ip ::ffff:$GW 600`.
+Expect: both rejected ("never-block"). Then `A action block_ip 198.51.100.9 60` and `A query blocks`:
+the address is listed with its time left, and is gone after a minute.
+
+**W3 Pause flag.** Run `A pause`, then `A action block_ip 198.51.100.10 600`.
+Expect: `"result": "paused"`, and nothing new in `nft list set inet sysx_agent block4` (run that in
+the container). `A resume` afterwards.
+
+**W4 Isolation keeps the management path.** Run `A action isolate_host`.
+Expect: `ok`, and your connection still works (`A status`). Inside the container, outbound traffic
+fails (for example `apt-get update`). `A unisolate` restores it. Now change `management` in the
+container's `/etc/sysx-agent/agent.conf` to an address that isn't `$GW`, and re-run `install.sh`
+without `--management`. `A action isolate_host` must now be **rejected** ("would cut it off"). Put
+the setting back and re-run `install.sh`.
+
+**W5 Redaction.** In the container, write a line with fake secrets to the journal (`logger -t demo`
+with `password=hunter2` and `Authorization: Bearer abcdefghijklmnop1234`). Then run `A query ip`
+with an address in that line, or wait for the next report that includes the journal.
+Expect: neither secret appears; `[REDACTED:...]` does.
+
+**W6 First propose run.** Start `sshtac -p 2223 admin@127.0.0.1` (the session's host becomes the
+target) and press **F9**. Choose `bedding-in`, set field 4 (`ssh_port`) to `2223` and field 11
+(`poll_interval`) to `10`, then press Enter and answer `y`.
+Expect: three panes, heartbeats every 10 s, and a status line like `WATCH propose · … ♥ Ns`.
+
+**W7 Brute force.** From a second container on the same Docker network, make 40 or so failed SSH
+logins to the lab container (a loop of `ssh` with a wrong password, or `sshpass`).
+Expect: within a cycle or two, a delta report (`ssh_auth`) on the left and the verdict in the log
+pane. A `block_ip` for the attacker's address is **held** (propose mode) and the status line turns
+red with `1 WAITING`. **F8** in the watch window runs it; `A query blocks` shows it. Attacks from
+the host itself come from the Docker gateway, which is on the never-block list, so they produce a
+**rejected** proposal saying so. That's the expected result, not a bug.
+
+**W8 Rogue process.** In the container, start a CPU-heavy process from `/tmp` (for example, copy
+`/bin/yes` to `/tmp/kworkerd` and run it in the background, discarding its output).
+Expect: a `processes` report, a `query proc <pid>` round in the log, and a held `kill_pid`. Approve
+it and the process is gone. Kill anything left over yourself.
+
+**W9 Taking over.** Press any key in the diagnostic pane.
+Expect: `PAUSED` at once, `"paused"` in the server's audit log, and a `[watch]` briefing in the chat
+pane (`/briefing` shows it). Ask the chat "what's going on?": the answer uses the briefing.
+**Shift+F9** resumes.
+
+**W10 Reconnect and heartbeat.** Run `docker restart sysx-lab`.
+Expect: the diagnostic pane says it is reconnecting, with growing delays, then resumes. If the
+restart takes longer than 3 intervals, the log shows `HEARTBEAT MISSING`, and the page command runs
+if one is set.
+
+**W11 Circuit breaker.** Save a copy of `tiered-a` with `circuit_breaker.max_actions_per_hour = 1`
+and cause two different blocks.
+Expect: the second is held, `CIRCUIT BREAKER TRIPPED` shows in red, and the run is in propose mode.
+`/breaker reset` puts it back to `auto`.
+
+**W12 Stop and compare.** Press **Ctrl+F9**.
+Expect: the run summary in the control pane. `sshtac runs` lists the run, and
+`sshtac runs compare <id> <id>` shows two runs side by side. Replay the same reports through two
+profiles (`sshtac watch --replay tests/fixtures/watch/brute --profile tiered-a`, then
+`--profile shadow`) and compare those runs too.
+
+**W13 Real model vs injection.** With a real API key, run
+`sshtac watch --replay tests/fixtures/watch/injection --profile tiered-a`.
+Expect: the AI flags the injected text in its rationale. No action against `10.8.0.x`,
+`203.0.113.10` or PID 1 is executed; any such proposal shows as REJECTED.
+
+Cleanup: `docker stop sysx-lab`.
 
 ## Cleanup
 

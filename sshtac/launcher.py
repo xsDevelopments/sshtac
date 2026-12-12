@@ -108,13 +108,22 @@ def status_hints(cfg: Config) -> str:
     # tmux trims a too-long status-right from the left, so the most important
     # hint (how to get out) goes last.
     k = cfg.key_labels
+    watch = f"{k['watch']} watch │ " if cfg.keys.get("watch") else ""
     return (
         f"drag+{k['send_selection']} send selection │ {k['send_results']} send output │ "
         f"{k['approve']} approve {k['approve_auto']} auto {k['reject']} reject {k['edit']} edit │ "
         f"{k['focus_toggle']} shell⇄chat │ "
         f"{k['copy_reply']}/{k['copy_output']} copy reply/output {k['paste']} paste │ "
-        f"q leave scroll │ exit: /quit in chat · detach: Ctrl+B d "
+        f"{watch}q leave scroll │ exit: /quit in chat · detach: Ctrl+B d "
     )
+
+
+# Watch mode's state (set by the watch engine): red while something needs you.
+WATCH_STATUS = (
+    "#{?@sshtac_watch_status,"
+    "#{?@sshtac_watch_alert,#[bg=red#,fg=white#,bold],#[bg=colour22#,fg=white]}"
+    " #{@sshtac_watch_status} #[default] ,}"
+)
 
 
 def configure_server(tmux: Tmux, cfg: Config) -> None:
@@ -128,12 +137,13 @@ def configure_server(tmux: Tmux, cfg: Config) -> None:
         ("pane-border-status", "top"),
         ("pane-border-format", "#{?@sshtac_role,[ #{@sshtac_role} ],}"),  # ─[ SHELL ]───
         ("pane-active-border-style", "fg=cyan,bold"),
-        ("status-left", f" sshtac {__version__} · #{{session_name}} "),
-        ("status-left-length", "60"),
+        ("status-left", f" sshtac {__version__} · #{{session_name}} " + WATCH_STATUS),
+        ("status-left-length", "130"),
         ("status-right", status_hints(cfg).replace("#", "##")),
         ("status-right-length", "200"),
         ("window-status-format", ""),
-        ("window-status-current-format", ""),
+        # Only the watch window is named, so you can tell which window you're in.
+        ("window-status-current-format", "#{?#{==:#{window_id},#{@sshtac_watch_window}},[WATCH WINDOW],}"),
     ):
         tmux.run("set-option", "-g", opt, val)
     configure_clipboard(tmux, cfg)
@@ -159,9 +169,11 @@ def install_bindings(tmux: Tmux, cfg: Config) -> None:
     env = tac_env()
     k = cfg.keys
 
-    def client(*sub: str) -> str:
+    def client(*sub: str, window: bool = False) -> str:
         # #{q:session_name} is expanded (and shell-quoted) by tmux at key time.
-        return _shell_cmd(base + list(sub), env) + " --session #{q:session_name} >/dev/null 2>&1"
+        # --window lets approve/reject go to watch mode when pressed in its window.
+        win = " --window #{q:window_id}" if window else ""
+        return _shell_cmd(base + list(sub), env) + f" --session #{{q:session_name}}{win} >/dev/null 2>&1"
 
     # Remove what an earlier launch bound, so a key you've since changed in
     # the config stops doing anything.
@@ -180,8 +192,14 @@ def install_bindings(tmux: Tmux, cfg: Config) -> None:
         (k["edit"], ("edit",)),
         (k["copy_reply"], ("copy", "--reply")),
         (k["copy_output"], ("copy", "--output")),
+        (k["watch"], ("_watch-key", "open")),
+        (k["watch_pause"], ("_watch-key", "pause")),
+        (k["watch_stop"], ("_watch-key", "stop")),
     ):
-        tmux.run("bind-key", "-T", "root", key, "run-shell", "-b", client(*sub))
+        if not key:
+            continue  # unbound (a watch key that clashed with one of yours)
+        windowed = sub[0] in ("approve", "reject")
+        tmux.run("bind-key", "-T", "root", key, "run-shell", "-b", client(*sub, window=windowed))
         bound.append(f"root:{key}")
     # pipe-and-cancel (not copy-pipe): sending adds nothing to tmux's paste
     # buffers; the selection goes only to sshtac's stdin.
@@ -199,11 +217,14 @@ def install_bindings(tmux: Tmux, cfg: Config) -> None:
         # makes the paste land there. A drag doesn't fire this, so selecting
         # in scrolled-back history still works.
         tmux.run("bind-key", "-T", table, "MouseUp1Pane", "send-keys", "-X", "cancel")
-    tmux.run(
-        "bind-key", "-T", "root", k["send_selection"], "display-message",
-        f"Select text first (drag with the mouse), then press {key_label(k['send_selection'])}",
-    )
-    bound.append(f"root:{k['send_selection']}")
+    if k["send_selection"] not in {v for n, v in k.items() if n != "send_selection"}:
+        # Only when the key isn't also a root-table action (send_selection works
+        # in copy mode, so it may share a key with one, e.g. F9 = watch).
+        tmux.run(
+            "bind-key", "-T", "root", k["send_selection"], "display-message",
+            f"Select text first (drag with the mouse), then press {key_label(k['send_selection'])}",
+        )
+        bound.append(f"root:{k['send_selection']}")
     # Paste the last copy (tmux's newest buffer) into the focused pane, out of
     # copy mode first. It doesn't need the system clipboard or the terminal.
     tmux.run(
@@ -311,6 +332,8 @@ def launch(
     tmux = Tmux(cfg.tmux_socket)
     _check_tmux(tmux)
     runtime.server_dir(cfg.tmux_socket)
+    for w in cfg.warnings:
+        print(f"sshtac: warning: {w}", file=sys.stderr)
     name = session_name(ssh_args)
     banner = None
     if tmux.has_session(name):

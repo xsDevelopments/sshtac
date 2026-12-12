@@ -1,0 +1,69 @@
+# Changelog
+
+## 0.4.0: Watch mode
+
+Watch mode is a manually started, bounded autonomous mode. It monitors one server and can take a
+small set of typed defensive actions, while staying visible and interruptible in the tmux session.
+See the README's "Watch mode" section and `sysx-sentry/README.md`.
+
+### Added
+
+- **Server side (`sysx-sentry/`).** Copy this folder to each monitored server (as
+  `~/sysx-sentry`, say) and run its `install.sh`.
+  - `sysx-agent` is the forced command for the sshtac agent key. It parses requests strictly with
+    no shell, and checks the never-block list, protected processes and users, and TTL bounds. Its
+    nftables blocks expire, and its isolation always keeps the management path open.
+  - A pause flag stops every action. All output is redacted, and every request goes to an
+    append-only audit log.
+  - `sysx-agent-diagnostic.sh` is the plain-code check loop (11 checks, baselines, thresholds,
+    capped reports).
+  - `install.sh` is idempotent and validates its sudoers drop-in with `visudo -c`.
+- **Watch mode in sshtac.**
+  - **F9** opens a launcher in a new `watch` window of the host's session. Every field of the
+    profile can be edited, the connection is tested, and nothing starts without confirmation.
+    Afterwards F9 switches between the windows.
+  - **Shift+F9** pauses or resumes, in sshtac and on the server. **Ctrl+F9** stops the run and
+    shows its summary. F8/F12 in the watch window approve or reject held actions.
+  - `/watch [profile]` in the chat does the same as F9.
+- Autonomy levels `auto`, `propose` and `shadow`, with a per-action policy (`auto` or `approve`).
+- A circuit breaker (actions per hour, repeated invocations on the same anomaly) that drops the
+  run to `propose` and pages. Also a spend ceiling, a duration limit and a heartbeat watchdog.
+- Any key in the diagnostic or log pane pauses the run. `/note` adds trusted context for the next
+  model call, and `/note reversed <id>` marks a false positive.
+- A handoff briefing to the chat pane when watch mode pauses, stops or trips its breaker. It goes
+  to the AI with your next message (`/briefing` shows it).
+- Profiles: `~/.config/sshtac/profiles/*.toml`, plus examples `tiered-a`, `bedding-in` and `shadow`.
+- The system prompt lives in `sshtac/prompts/watch-mode.md`. Its hash is recorded in every run header.
+- Run summaries go to `~/.local/state/sshtac/runs/runs.jsonl`. New commands: `sshtac runs`,
+  `sshtac runs show`, `sshtac runs compare`.
+- `sshtac watch --replay DIR --profile NAME [--fake-model]`: a replay harness for A/B tests and
+  for the prompt-injection fixtures.
+- The status line shows watch mode's state in every window, in red while something needs you.
+
+### Changed
+
+- **Send selection moved from F9 to Shift+F7** (copy mode), so F9 is free for watch mode.
+  `send_selection` may now share a key with another action, because it only works in a
+  selection: a config with `send_selection = "F9"` keeps working.
+- If your config binds one of the new default keys (F9, Shift+F9, Ctrl+F9) to another action,
+  your binding wins. The watch key stays unbound, and sshtac says so at start.
+- The chat's `/help` lists the watch keys and commands.
+
+### Deviations from the 0.4.0 spec
+
+- **Profiles are TOML, not YAML.** That's the repo's config format, and it needs no new
+  dependency.
+- **There's no `thinking_budget`.** Claude Sonnet 5.5 rejects thinking budgets, so profiles set
+  `effort` and `thinking = "adaptive" | "off"` instead.
+- **Watch mode runs in its own window** of the host's session, not in the shell pane. Your shell
+  stays yours.
+- **Every helper call is its own SSH process** with the agent key, started from an argv list.
+  Nothing is typed into a pane: the left pane is busy with the diagnostic loop.
+- **`isolate_host` takes no argument.** It always isolates the server the helper runs on.
+- **New read-only subcommand `query neverblock`**, so sshtac can fetch the never-block list.
+- **The run ID is passed as `--run-id <id>`.** SSH doesn't forward environment variables by
+  default.
+- **Operator notes go in the user turn, not the system prompt.** This keeps the cached prefix
+  stable. Objectives stay in the (cached) system blocks.
+- **Typing in the control pane:** lines starting with `/` are commands, and any other line pauses.
+  Keys in the diagnostic and log panes always pause.
