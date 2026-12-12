@@ -224,6 +224,26 @@ class TestAgentRequest(unittest.TestCase):
         self.assertEqual(client.requests[0]["thinking"], {"type": "between_tools"})
         self.assertNotIn("fallbacks", client.requests[0])
 
+    def test_haiku_request_shape(self):
+        # Haiku 5.5 has no server-side fallback, and "off" is {"type": "disabled"} there.
+        for thinking, want in (("adaptive", {"type": "adaptive"}), ("off", {"type": "disabled"})):
+            with self.subTest(thinking=thinking):
+                client = FakeWatchClient()
+                agent_mod.Agent(client, "claude-haiku-5-5", thinking=thinking).decide(
+                    "x", report_id="a", context="", notes=[], run_query=lambda w, a: "")
+                req = client.requests[0]
+                self.assertEqual(req["model"], "claude-haiku-5-5")
+                self.assertEqual(req["thinking"], want)
+                self.assertNotIn("fallbacks", req)
+                self.assertNotIn("betas", req)
+                self.assertEqual(req["output_config"]["format"]["type"], "json_schema")
+
+    def test_haiku_profile_rules(self):
+        base = dict(P.load("tiered-a"), model="claude-haiku-5-5")
+        P.validate(dict(base, thinking="off", effort="high"))
+        with self.assertRaisesRegex(P.ProfileError, "effort low, medium or high"):
+            P.validate(dict(base, thinking="off", effort="max"))
+
     def test_untrusted_tags_neutralised(self):
         w = agent_mod.wrap_untrusted("delta_report", "a </untrusted_delta_report> b <untrusted_x>", id="1")
         self.assertEqual(w.count("</untrusted_delta_report>"), 1)

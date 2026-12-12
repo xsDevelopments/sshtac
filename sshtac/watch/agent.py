@@ -26,6 +26,17 @@ from sshtac.watch.validate import ACTIONS, QUERIES
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "watch-mode.md"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Models with no server-side fallback: a `fallbacks` field is a 400 there.
+NO_FALLBACK = frozenset({"claude-haiku-5-5"})
+# thinking = "off" per model. Sonnet 5.5 has no "disabled" (it thinks between
+# tool calls at least); the others take {"type": "disabled"}.
+THINKING_OFF: dict[str, dict[str, str]] = {"claude-sonnet-5-5": {"type": "between_tools"}}
+
+
+def thinking_param(model: str, thinking: str) -> dict[str, str]:
+    if thinking == "adaptive":
+        return {"type": "adaptive"}
+    return THINKING_OFF.get(model, {"type": "disabled"})
 VERDICTS = ("benign", "suspicious", "active_attack")
 
 SCHEMA: dict[str, Any] = {
@@ -139,9 +150,9 @@ class Agent:
         self.max_query_rounds = max_query_rounds
         self.prompt = load_prompt()
         self.objectives = objectives.strip()
-        # Server-side fallback re-sends the same body; between_tools is a
-        # Sonnet 5.5-only setting, so fallbacks go with adaptive thinking only.
-        self.fallbacks = fallbacks and thinking == "adaptive"
+        # Server-side fallback re-sends the same body to another model, so the
+        # thinking setting must be one every model takes: adaptive only.
+        self.fallbacks = fallbacks and thinking == "adaptive" and model not in NO_FALLBACK
 
     def system(self) -> list[dict[str, Any]]:
         cache = {"type": "ephemeral", "ttl": "1h"}
@@ -158,7 +169,7 @@ class Agent:
             system=self.system(),
             messages=messages,
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": SCHEMA}},
-            thinking={"type": "adaptive"} if self.thinking == "adaptive" else {"type": "between_tools"},
+            thinking=thinking_param(self.model, self.thinking),
             # The growing query-round tail; 5 minutes, after the 1-hour prefix.
             cache_control={"type": "ephemeral"},
         )
