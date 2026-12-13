@@ -109,7 +109,7 @@ class TestWatchEndToEnd(unittest.TestCase):
         text = Path(config.__file__).with_name("watch").joinpath("profiles", "tiered-a.toml").read_text() \
             if not profile.exists() else profile.read_text()
         text = text.replace('name = "tiered-a"', f'name = "fake"\nhost = "fakehost"\nssh_key = "{key}"')
-        text = text.replace("poll_interval = 60", "poll_interval = 10")
+        text = text.replace("poll_interval = 30", "poll_interval = 10")
         (conf_dir / "profiles" / "fake.toml").write_text(text)
         os.environ.update({
             "PATH": f"{bin_dir}:{os.environ['PATH']}",

@@ -422,7 +422,7 @@ def parse(words: list[str], conf: dict[str, str]) -> dict[str, object]:
         return req
 
     if cmd == "diagnostic":
-        interval, thresholds, rebaseline = 60, {}, False
+        interval, thresholds, rebaseline = 30, {}, False
         i = 0
         while i < len(args):
             a = args[i]

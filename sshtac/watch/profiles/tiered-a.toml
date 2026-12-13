@@ -9,7 +9,7 @@ effort = "low"               # low | medium | high | xhigh | max (replaces a thi
 thinking = "adaptive"        # adaptive | off
 max_output_tokens = 2000
 max_query_rounds = 3
-poll_interval = 60
+poll_interval = 30
 block_ttl_default = 3600
 spend_ceiling_usd = 5.0
 duration_hours = 0.0         # 0 = until stopped

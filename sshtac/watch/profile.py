@@ -56,7 +56,7 @@ DEFAULTS: dict[str, Any] = {
     "max_output_tokens": 2000,
     "max_query_rounds": 3,
     # Polling and the diagnostic's thresholds for this run (server defaults otherwise).
-    "poll_interval": 60,
+    "poll_interval": 30,
     "heartbeat_misses": 3,  # page after this many intervals with no heartbeat
     "thresholds": {},
     # Actions.

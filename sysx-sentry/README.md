@@ -49,7 +49,7 @@ ssh -i ~/.ssh/sshtac-agent sysx-agent@server status
 
 | Subcommand | Kind | What it does |
 |---|---|---|
-| `diagnostic [--interval N] [--threshold KEY=N]...` | loop | Runs the checks every N seconds (default 60) |
+| `diagnostic [--interval N] [--threshold KEY=N]...` | loop | Runs the checks every N seconds (default 30) |
 | `diagnostic --rebaseline` | human | Rebuilds the baselines from the current state, then exits |
 | `query proc <pid>` | read | Process detail, its ancestors and children, its sockets |
 | `query ip <ip> [--minutes N]` | read | Journal, web-log and connection lines mentioning the IP |

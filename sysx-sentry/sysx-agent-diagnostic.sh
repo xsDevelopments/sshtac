@@ -53,7 +53,7 @@ if [ "${1:-}" = "--filter-procs" ]; then
     exit
 fi
 
-INTERVAL=${SYSX_INTERVAL:-60}
+INTERVAL=${SYSX_INTERVAL:-30}
 CONF=${SYSX_CONF_DIR:-/etc/sysx-agent}
 STATE=${SYSX_STATE_DIR:-/var/lib/sysx-agent}
 PRIVREAD=${SYSX_PRIVREAD:-/usr/local/lib/sysx-agent/sysx-agent-privread}
