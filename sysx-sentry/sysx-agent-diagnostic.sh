@@ -26,8 +26,10 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 # suspicious_procs LIMIT SELF NEW_PIDS PS_FILE: the new processes worth a report.
 # PS_FILE rows: pid ppid user etime pcpu pmem args. Skipped: our own ps (a child
 # of SELF). The CPU limit only counts after 5 s, because a just-started process
-# shows its CPU time over an age near zero (often "100%"). A path in /tmp,
-# /dev/shm, /var/tmp or ./, or a known miner name, counts at any age.
+# shows its CPU time over an age near zero (often "100%"). At any age: a program
+# run from /tmp, /dev/shm, /var/tmp or ./, a shell or script interpreter whose
+# script (or -c command) is there, or a known miner name. Other programs may take /tmp paths as
+# arguments (rsync, mysql, tar in backup jobs do): that alone is not news.
 suspicious_procs() {
     awk -v lim="$1" -v self="$2" 'NR==FNR {new[$1]=1; next}
         ($1 in new) {
@@ -35,7 +37,12 @@ suspicious_procs() {
             n = split($4, t, /[-:]/)
             age = t[n] + 60 * t[n-1] + (n >= 3 ? 3600 * t[n-2] : 0) + (n >= 4 ? 86400 * t[n-3] : 0)
             cmd = ""; for (i = 7; i <= NF; i++) cmd = cmd " " $i
-            if (($5 + 0 >= lim && age >= 5) || cmd ~ /(^| )(\/tmp|\/dev\/shm|\/var\/tmp|\.\/)/ || cmd ~ /xmrig|kdevtmpfsi|kinsing|minerd|cpuminer/)
+            tmp = "^(\\/tmp|\\/dev\\/shm|\\/var\\/tmp)(\\/|$)|^\\.\\/"
+            exe = $7; sub(/.*\//, "", exe)
+            bad = ($7 ~ tmp)
+            if (!bad && exe ~ /^(sh|bash|dash|zsh|ksh|busybox|python[0-9.]*|perl|php[0-9.]*|ruby|node)$/)
+                for (i = 8; i <= NF; i++) if ($i !~ /^-/) { bad = ($i ~ tmp); break }  # the script it runs
+            if (($5 + 0 >= lim && age >= 5) || bad || cmd ~ /xmrig|kdevtmpfsi|kinsing|minerd|cpuminer/)
                 print "new process:", $0
         }' "$3" "$4"
 }

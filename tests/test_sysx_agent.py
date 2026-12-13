@@ -395,6 +395,12 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
 703 1 root 1-02:00:00 97.0 1.0 /usr/sbin/busy
 704 1 nobody 00:00 100 0.1 ps aux
 705 1 www-data 00:00 0.0 0.0 ./xmrig --donate 0
+706 1 root 00:22 0.0 0.1 rsync -avz --delete -e ssh -p22614 /tmp/agr23.sql root@192.0.2.8:/tmp/
+707 1 root 00:11 0.0 0.1 ssh -p22614 root@192.0.2.8 mysql agr23 < /tmp/agr23.sql
+708 1 www-data 00:01 0.0 0.1 /bin/sh -c /tmp/.x/run
+709 1 www-data 00:01 0.0 0.1 python3 /dev/shm/a.py
+710 1 root 00:01 0.0 0.1 /bin/bash /opt/backup.sh /tmp/out
+711 1 root 00:01 0.0 0.1 /usr/bin/tmpwatch /tmpfoo
 9 2 root 49-13:31:14 0.0 0.0 [rcu]
 """
 
@@ -404,13 +410,16 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ps, new = Path(d, "ps"), Path(d, "new")
             ps.write_text(self.PS)
-            new.write_text("644264\n700\n701\n702\n703\n704\n705\n")
+            new.write_text("".join(f"{n}\n" for n in [644264, *range(700, 712)]))
             p = subprocess.run(["bash", str(SERVER / "sysx-agent-diagnostic.sh"), "--filter-procs", "90", "643253",
                                 str(new), str(ps)], capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         flagged = [line.split()[2] for line in p.stdout.splitlines()]
-        # 701: busy for 2 minutes; 702: in /tmp; 703: busy for a day; 705: miner name and ./
-        self.assertEqual(flagged, ["701", "702", "703", "705"])
+        # 701: busy for 2 minutes; 702: in /tmp; 703: busy for a day; 705: miner name and ./;
+        # 708, 709: an interpreter running a script in /tmp or /dev/shm. Not 706, 707: a backup
+        # job's rsync and ssh only take a /tmp file as an argument (seen live on server-agr);
+        # not 710: the script is in /opt, /tmp/out is its argument; not 711: /tmpfoo isn't /tmp.
+        self.assertEqual(flagged, ["701", "702", "703", "705", "708", "709"])
 
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
