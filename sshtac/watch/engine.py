@@ -37,6 +37,7 @@ from sshtac.watch.validate import Invalid, Rules, check_action, check_query, par
 
 HEARTBEAT_LOG_EVERY = 10  # log one heartbeat in N (sampled)
 MAX_NOTES = 20
+MAX_SIGNATURES = 1000  # distinct reports the repeat breaker remembers
 
 
 @dataclass
@@ -62,8 +63,7 @@ class EngineState:
     last_heartbeat: float = 0.0
     heartbeat_alarm: bool = False
     heartbeats: int = 0
-    last_fingerprint: str = ""
-    repeat: int = 0
+    repeats: dict[str, int] = field(default_factory=dict)  # Delta.signature -> times seen
     action_seq: int = 0
     tokens: dict[str, int] = field(default_factory=lambda: dict(input=0, output=0, cache_read=0, cache_write=0))
     api_calls: int = 0
@@ -220,10 +220,14 @@ class Engine:
                 return
             self.state.anomalies += 1
             self.state.last_report = report
-            same = d.fingerprint == self.state.last_fingerprint
-            self.state.repeat = self.state.repeat + 1 if same else 1
-            self.state.last_fingerprint = d.fingerprint
-            repeat, paused = self.state.repeat, self.state.paused
+            # Counted per distinct report, not "in a row": a job that alternates two
+            # reports still repeats, and a new finding still reaches the AI.
+            sig = d.signature
+            repeat = self.state.repeats.pop(sig, 0) + 1
+            self.state.repeats[sig] = repeat  # most recent last
+            if len(self.state.repeats) > MAX_SIGNATURES:
+                del self.state.repeats[next(iter(self.state.repeats))]
+            paused = self.state.paused
             limit = self.p["circuit_breaker"]["max_repeat_invocations"]
         self.log("delta_report", report_id=d.report_id, server_ts=d.ts, triggered=list(d.triggered), text=report)
         self.notify("cyan", f"anomaly {d.report_id}: {d.fingerprint}")
@@ -233,9 +237,9 @@ class Engine:
             return
         if repeat > limit:
             if repeat == limit + 1:
-                self.trip_breaker(f"the same anomaly ({d.fingerprint}) {repeat} times in a row")
+                self.trip_breaker(f"the same anomaly ({d.fingerprint}) {repeat} times")
             self.log("delta_skipped", report_id=d.report_id, detail=f"repeat {repeat} > {limit}")
-            self.notify("dim", f"  same anomaly {repeat} times in a row: not sent to the AI")
+            self.notify("dim", f"  same anomaly {repeat} times: not sent to the AI")
             return
         if self.state.spend >= self.p["spend_ceiling_usd"]:
             self.stop("spend ceiling reached")
@@ -470,7 +474,7 @@ class Engine:
                 return "not paused"
             self.state.paused, self.state.pause_reason = False, ""
             # The repeat counter restarts: a human has looked at the situation.
-            self.state.repeat = 0
+            self.state.repeats.clear()
         res = self.helper.run(["resume"])
         self.log("resumed", server=res.result.get("result"))
         self.notify("green", f"resumed. Server flag cleared: {res.result.get('result')}")
@@ -505,7 +509,7 @@ class Engine:
                 return "the circuit breaker is not tripped"
             self.state.breaker = ""
             self.state.autonomy = self.p["autonomy"]
-            self.state.repeat = 0
+            self.state.repeats.clear()
         self.log("breaker_reset")
         self.notify("green", f"circuit breaker reset; autonomy back to {self.p['autonomy']}")
         self._changed()

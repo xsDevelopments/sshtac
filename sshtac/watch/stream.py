@@ -14,6 +14,7 @@ between the markers is returned as plain text, with its indentation removed.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 
@@ -40,8 +41,45 @@ class Delta:
 
     @property
     def fingerprint(self) -> str:
-        """What 'the same anomaly' means for the circuit breaker."""
+        """The checks that fired."""
         return ",".join(sorted(self.triggered)) or "unknown"
+
+    @property
+    def signature(self) -> str:
+        """What 'the same anomaly' means for the repeat breaker: the checks that
+        fired plus what the report says, minus what changes every cycle anyway
+        (PIDs, times, counts, the context tables)."""
+        digest = hashlib.sha256("\n".join(headline(self.text)).encode()).hexdigest()[:12]
+        return f"{self.fingerprint}:{digest}"
+
+
+# Context the diagnostic adds after a section's findings: it changes every cycle.
+CONTEXT_START = re.compile(r"(top by CPU\b.*|who|last|timers|examples):")
+CONTEXT_LINE = re.compile(r"(status counts:|accepted this interval:|\d\d:\d\d:\d\d up |total +used|Mem:|Swap:)")
+NUMBERISH = re.compile(r"[\d.:%,()=+-]+")
+IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}(:\d+)?")
+TIMESTAMP_OR_PID = re.compile(r"\d{4}-\d\d-\d\dT[\d:.+-]+|(?<=\[)\d+(?=\])")  # journal lines: sudo[997130]
+
+
+def headline(text: str) -> list[str]:
+    """A report's findings with numbers that aren't addresses blanked out, and
+    the context tables left out."""
+    out: list[str] = []
+    context = False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            context = False
+        elif context or CONTEXT_LINE.match(line):
+            continue
+        elif CONTEXT_START.fullmatch(line):
+            context = True
+            continue
+        line = TIMESTAMP_OR_PID.sub("#", line)
+        words = ["#" if NUMBERISH.fullmatch(w) and not IPV4.fullmatch(w) else w for w in line.split()]
+        if words:
+            out.append(" ".join(words))
+    return out
 
 
 @dataclass

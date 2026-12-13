@@ -379,6 +379,45 @@ class TestEngine(unittest.TestCase):
         eng.handle_delta(report("FAKE_VERDICT benign", rid="bbbb0000", triggered="web"))
         self.assertEqual(eng.state.api_calls, 3)
 
+    def test_repeats_count_per_distinct_report(self):
+        """server-agr: a backup cron alternated two process reports for 12 hours. Counting
+        "in a row" missed that; once tripped, every processes report was skipped, new or not."""
+        eng, log, _, _ = make_engine(profile(circuit_breaker={"max_repeat_invocations": 2}))
+        for i in range(4):
+            for body, pid in (("rsync /x root@192.0.2.8:/tmp/", 100 + i), ("ssh root@192.0.2.8 mysql", 200 + i)):
+                text = f"FAKE_VERDICT benign\n[processes]\nnew process: {pid} 1 root 00:1{i} 0.0 0.1 {body}"
+                eng.handle_delta(report(text, rid=f"aaaa00{pid}", triggered="processes"))
+        self.assertEqual(eng.state.api_calls, 4)  # each report twice, then skipped
+        self.assertEqual(len(log.of("delta_skipped")), 4)
+        self.assertEqual(len(log.of("breaker_tripped")), 1)
+        miner = "FAKE_VERDICT benign\n[processes]\nnew process: 999 1 www-data 00:03 0.0 0.1 /tmp/kworkerd"
+        eng.handle_delta(report(miner, rid="bbbb0000", triggered="processes"))
+        self.assertEqual(eng.state.api_calls, 5)  # a new finding still reaches the AI
+
+    def test_signature_ignores_what_changes_every_cycle(self):
+        def sig(body, triggered="processes"):
+            return report(body, triggered=triggered).signature
+
+        a = sig("[processes]\nnew process: 2493827 2493823 root 00:22 0.0 0.1 rsync /tmp/a root@192.0.2.8:/tmp/\n"
+                "top by CPU (pid ppid user etime %cpu %mem cmd):\n  1 0 root 52-10:29:09 0.0 0.3 /sbin/init\n"
+                "[quiet] ssh_auth sudo")
+        b = sig("[processes]\nnew process: 2551654 2551648 root 01:01 0.0 0.2 rsync /tmp/a root@192.0.2.8:/tmp/\n"
+                "top by CPU (pid ppid user etime %cpu %mem cmd):\n  7 1 root 00:01 99.0 3.0 /usr/bin/other\n"
+                "[quiet] ssh_auth sudo")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, sig("[processes]\nnew process: 1 1 root 00:01 0.0 0.1 rsync /tmp/a root@192.0.2.9:/tmp/"))
+        fail = "[ssh_auth]\nfailed logins: {} from {}\naccepted this interval: 0  failed: {}"
+        self.assertEqual(sig(fail.format(40, "198.51.100.7", 40), "ssh_auth"),
+                         sig(fail.format(55, "198.51.100.7", 55), "ssh_auth"))
+        self.assertNotEqual(sig(fail.format(40, "198.51.100.7", 40), "ssh_auth"),
+                            sig(fail.format(40, "198.51.100.8", 40), "ssh_auth"))
+        res = "[resources]\nload {} on 2 CPUs\n 10:00:0{} up 3 days, load average: 1, 2, 3\nMem: 100 {} 3"
+        self.assertEqual(sig(res.format("4.1", 1, 50), "resources"), sig(res.format("5.0", 2, 60), "resources"))
+        sudo = "[sudo]\n{} daedalus sudo[{}]: root : TTY=pts/2 ; USER=sysx-agent ; COMMAND=status"
+        self.assertEqual(sig(sudo.format("2026-12-11T22:48:30-0500", 997130), "sudo"),
+                         sig(sudo.format("2026-12-12T01:02:03-0500", 12), "sudo"))
+        self.assertNotEqual(sig("[web]\nx", "web"), sig("[web]\nx", "processes"))
+
     def test_spend_ceiling_stops_the_run(self):
         eng, log, _, _ = make_engine(profile(spend_ceiling_usd=0.000001))
         eng.handle_delta(report("FAKE_VERDICT benign"))
