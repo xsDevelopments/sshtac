@@ -418,6 +418,20 @@ class TestEngine(unittest.TestCase):
                          sig(sudo.format("2026-12-12T01:02:03-0500", 12), "sudo"))
         self.assertNotEqual(sig("[web]\nx", "web"), sig("[web]\nx", "processes"))
 
+    def test_stop_returns_the_summary_when_the_terminal_is_gone(self):
+        """Closing the watch window (SIGHUP) stopped the run, but writing "stopped" to the
+        closed terminal raised, so the summary never reached `sshtac runs`."""
+        def gone(colour, text):
+            raise OSError(5, "Input/output error")
+
+        prof = P.resolve(profile(), "web-01")
+        eng = Engine(prof, run_id="t-run", helper=FakeHelper(), client=FakeWatchClient(), log=Log(),
+                     clock=FakeClock(), pager=lambda argv: None)
+        eng.start()
+        eng.notify = gone
+        summary = eng.stop("the watch window was closed")
+        self.assertEqual(summary["stop_reason"], "the watch window was closed")
+
     def test_spend_ceiling_stops_the_run(self):
         eng, log, _, _ = make_engine(profile(spend_ceiling_usd=0.000001))
         eng.handle_delta(report("FAKE_VERDICT benign"))

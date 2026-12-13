@@ -20,6 +20,7 @@ diagnostic pane, the log pane and the key bindings.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hmac
 import json
@@ -617,9 +618,10 @@ class WatchApp:
         if eng is not None:
             summary = eng.stop(reason)
             path = runs.save(summary)
-            self.say("─" * 60, "dim")
-            self.say(runs.format_summary(summary), "bold")
-            self.say(f"saved to {path}", "dim")
+            with contextlib.suppress(OSError):  # the window may be gone (SIGHUP)
+                self.say("─" * 60, "dim")
+                self.say(runs.format_summary(summary), "bold")
+                self.say(f"saved to {path}", "dim")
         self.lines.put(None)
         for pane in self.panes[:1]:  # the diagnostic pane: ends its ssh loop
             self.tmux.run("kill-pane", "-t", pane, check=False)
@@ -628,7 +630,8 @@ class WatchApp:
             self.tmux.set_option(self.session, ALERT_OPT, "")
         except TmuxError:
             pass
-        self.say("Watch mode stopped. Press Enter to close the watch window (F9 then starts a new run).", "boldyellow")
+        with contextlib.suppress(OSError):
+            self.say("Watch mode stopped. Press Enter to close the watch window (F9 then starts a new run).", "boldyellow")
 
     def _close_window(self) -> None:
         try:

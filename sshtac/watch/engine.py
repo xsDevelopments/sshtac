@@ -149,7 +149,12 @@ class Engine:
             self.held.clear()
         summary = self.summary()
         self.log("run_end", reason=reason, summary=summary)
-        self.notify("bold", f"watch run stopped: {reason}")
+        # A closed watch window (SIGHUP) leaves no terminal to write to: the
+        # summary must still get back to the caller, which saves it.
+        try:
+            self.notify("bold", f"watch run stopped: {reason}")
+        except OSError:
+            pass
         self.on_briefing(self.briefing(f"Watch mode stopped ({reason})."))
         self._changed()
         return summary
