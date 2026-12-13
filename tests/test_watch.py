@@ -380,6 +380,25 @@ class TestEngine(unittest.TestCase):
         eng.handle_delta(report("FAKE_VERDICT benign", rid="bbbb0000", triggered="web"))
         self.assertEqual(eng.state.api_calls, 3)
 
+    def test_slow_repeats_are_skipped_without_tripping(self):
+        """daedalus: one scanner came back every 1-2 hours. Its 4th report tripped the breaker,
+        and a real attack hours later was held instead of blocked."""
+        eng, log, clock, pages = make_engine(profile(circuit_breaker={"max_repeat_invocations": 3}))
+        scan = "FAKE_VERDICT suspicious\n[ssh_auth]\nfailed logins: 10 from 198.51.100.7"
+        for i in range(6):
+            eng.handle_delta(report(scan, rid=f"aaaa000{i}"))
+            clock.advance(90 * 60)
+        self.assertEqual(eng.state.api_calls, 3)
+        self.assertEqual(len(log.of("delta_skipped")), 3)  # still not sent to the AI again
+        self.assertFalse(eng.state.breaker)
+        self.assertEqual(pages, [])
+        # The same scanner turning fast does trip it: 4 reports within the hour.
+        for i in range(4):
+            eng.handle_delta(report(scan, rid=f"bbbb000{i}"))
+            clock.advance(60)
+        self.assertTrue(eng.state.breaker)
+        self.assertIn("within an hour", eng.state.breaker)
+
     def test_repeats_count_per_distinct_report(self):
         """server-agr: a backup cron alternated two process reports for 12 hours. Counting
         "in a row" missed that; once tripped, every processes report was skipped, new or not."""

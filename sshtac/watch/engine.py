@@ -38,6 +38,7 @@ from sshtac.watch.validate import Invalid, Rules, check_action, check_query, par
 HEARTBEAT_LOG_EVERY = 10  # log one heartbeat in N (sampled)
 MAX_NOTES = 20
 MAX_SIGNATURES = 1000  # distinct reports the repeat breaker remembers
+REPEAT_WINDOW = 3600.0  # repeats this close together trip the breaker; slower ones are only skipped
 
 
 @dataclass
@@ -63,7 +64,8 @@ class EngineState:
     last_heartbeat: float = 0.0
     heartbeat_alarm: bool = False
     heartbeats: int = 0
-    repeats: dict[str, int] = field(default_factory=dict)  # Delta.signature -> times seen
+    # Delta.signature -> [times seen, the most recent arrival times (limit + 1 of them)]
+    repeats: dict[str, list[Any]] = field(default_factory=dict)
     action_seq: int = 0
     tokens: dict[str, int] = field(default_factory=lambda: dict(input=0, output=0, cache_read=0, cache_write=0))
     api_calls: int = 0
@@ -228,12 +230,19 @@ class Engine:
             # Counted per distinct report, not "in a row": a job that alternates two
             # reports still repeats, and a new finding still reaches the AI.
             sig = d.signature
-            repeat = self.state.repeats.pop(sig, 0) + 1
-            self.state.repeats[sig] = repeat  # most recent last
+            limit = self.p["circuit_breaker"]["max_repeat_invocations"]
+            seen = self.state.repeats.pop(sig, None) or [0, collections.deque(maxlen=limit + 1)]
+            seen[0] += 1
+            seen[1].append(received)
+            self.state.repeats[sig] = seen  # most recent last
             if len(self.state.repeats) > MAX_SIGNATURES:
                 del self.state.repeats[next(iter(self.state.repeats))]
+            repeat, times = seen[0], seen[1]
+            # A runaway (the same report every few minutes) trips the breaker. A slow,
+            # recurring one (a scanner back every hour or two) is only skipped: tripping
+            # on it left the next real attack held for approval on daedalus.
+            fast = len(times) == limit + 1 and times[-1] - times[0] <= REPEAT_WINDOW
             paused = self.state.paused
-            limit = self.p["circuit_breaker"]["max_repeat_invocations"]
         self.log("delta_report", report_id=d.report_id, server_ts=d.ts, triggered=list(d.triggered), text=report)
         self.notify("cyan", f"anomaly {d.report_id}: {d.fingerprint}")
         if paused:
@@ -241,8 +250,8 @@ class Engine:
             self.notify("dim", "  paused: not sent to the AI")
             return
         if repeat > limit:
-            if repeat == limit + 1:
-                self.trip_breaker(f"the same anomaly ({d.fingerprint}) {repeat} times")
+            if fast:
+                self.trip_breaker(f"the same anomaly ({d.fingerprint}) {limit + 1} times within an hour")
             self.log("delta_skipped", report_id=d.report_id, detail=f"repeat {repeat} > {limit}")
             self.notify("dim", f"  same anomaly {repeat} times: not sent to the AI")
             return

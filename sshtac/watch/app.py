@@ -137,7 +137,7 @@ EDITABLE = (
     ("max_query_rounds", "read-only query rounds per anomaly"),
     ("objectives", "mission notes for the AI (end multi-line input with a line of just .)"),
     ("circuit_breaker.max_actions_per_hour", "then drop to propose and page"),
-    ("circuit_breaker.max_repeat_invocations", "AI calls on the same anomaly"),
+    ("circuit_breaker.max_repeat_invocations", "AI calls on the same anomaly (more within an hour trip the breaker)"),
     ("circuit_breaker.page_command", "{run_id} {host} {reason} are filled in"),
     ("duration_hours", "0 = until stopped"),
     ("spend_ceiling_usd", "stop the run at this API spend"),

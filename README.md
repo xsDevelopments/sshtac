@@ -331,10 +331,12 @@ anomaly.
 
 **Limits that stop it:**
 
-- the **circuit breaker**: too many actions in an hour, or the same anomaly too many times.
-  The run drops to `propose` and pages (`page_command`), and repeats of that anomaly stop being sent
-  to the AI. "The same" means the same checks with the same findings, ignoring PIDs, times and
-  counts: a different finding still goes to the AI;
+- **repeats**: once the same anomaly has gone to the AI `max_repeat_invocations` times, further
+  repeats are skipped. "The same" means the same checks with the same findings, ignoring PIDs,
+  times and counts: a different finding still goes to the AI;
+- the **circuit breaker**: too many actions in an hour, or one more repeat than that within an
+  hour (a runaway). The run drops to `propose` and pages (`page_command`). A slow repeat, such as
+  a scanner that comes back every hour or two, is only skipped;
 - the **spend ceiling** and the **duration**, which stop the run;
 - a **missing heartbeat** (3 intervals), which pages. The diagnostic connection reconnects by itself
   with backoff.
