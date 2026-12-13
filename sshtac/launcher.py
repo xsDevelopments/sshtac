@@ -125,7 +125,8 @@ WATCH_STATUS = (
     " #{@sshtac_watch_status} #[default] ,}"
 )
 
-TITLE = "sshtac · #{s/^sshtac-//:session_name}#{?@sshtac_watch_alert, · WATCH NEEDS YOU,}"
+# Short, alert first: taskbars cut titles at about 30 characters.
+TITLE = "#{?@sshtac_watch_alert,*!* ,}#{s/^sshtac-//:session_name}"
 
 
 def configure_server(tmux: Tmux, cfg: Config) -> None:

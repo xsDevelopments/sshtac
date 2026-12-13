@@ -39,7 +39,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 - `sshtac watch --replay DIR --profile NAME [--fake-model]`: a replay harness for A/B tests and
   for the prompt-injection fixtures.
 - The status line shows watch mode's state in every window, in red while something needs you.
-- The terminal window's title shows the server, and `WATCH NEEDS YOU` while something does.
+- The terminal window's title shows the server, with `*!*` in front while watch mode needs you.
 
 ### Changed
 
