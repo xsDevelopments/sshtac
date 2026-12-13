@@ -243,6 +243,7 @@ class TestEndToEnd(unittest.TestCase):
 
     def test_1h_version_name_and_paste_key(self):
         self.assertIn(__version__, tmux("show-options", "-gv", "status-left"))
+        self.assertEqual(tmux("show-options", "-gv", "set-titles").strip(), "on")
         self.assertIn("paste-buffer -p", tmux("list-keys", "-T", "root", "S-F6"))
         self.assertIn("approve --auto", tmux("list-keys", "-T", "root", "S-F8"))
         try:

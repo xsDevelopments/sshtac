@@ -125,6 +125,8 @@ WATCH_STATUS = (
     " #{@sshtac_watch_status} #[default] ,}"
 )
 
+TITLE = "sshtac · #{s/^sshtac-//:session_name}#{?@sshtac_watch_alert, · WATCH NEEDS YOU,}"
+
 
 def configure_server(tmux: Tmux, cfg: Config) -> None:
     """Look and mouse behaviour. These are global options, which is safe
@@ -139,6 +141,10 @@ def configure_server(tmux: Tmux, cfg: Config) -> None:
         ("pane-active-border-style", "fg=cyan,bold"),
         ("status-left", f" sshtac {__version__} · #{{session_name}} " + WATCH_STATUS),
         ("status-left-length", "130"),
+        # The terminal window's title (taskbar, tabs): which server, and whether
+        # watch mode needs you. Built from our own options, never a pane's title.
+        ("set-titles", "on"),
+        ("set-titles-string", TITLE),
         ("status-right", status_hints(cfg).replace("#", "##")),
         ("status-right-length", "200"),
         ("window-status-format", ""),
