@@ -15,7 +15,7 @@ from typing import Iterable
 
 ACTIONS = ("block_ip", "unblock_ip", "kill_pid", "revoke_session", "isolate_host")
 QUERIES = ("proc", "ip", "user", "conns", "blocks")
-USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+USER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9._-]{0,31}")  # same as sysx-agent's
 PID_RE = re.compile(r"[1-9][0-9]{0,9}")
 INT_RE = re.compile(r"[0-9]{1,9}")
 PID_MAX = 4_194_304

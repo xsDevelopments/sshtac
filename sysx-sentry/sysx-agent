@@ -114,7 +114,9 @@ def conf_int(conf: dict[str, str], key: str) -> int:
 
 # --------------------------------------------------------------------------- validation
 
-USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+# Local usernames as found in the wild (Pirelli_TempeTyres_FD, first.last): letters,
+# digits, _ . -, not starting with - or a digit. \Z, not $: $ allows a trailing newline.
+USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._-]{0,31}\Z")
 PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 INT_RE = re.compile(r"^[0-9]{1,9}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

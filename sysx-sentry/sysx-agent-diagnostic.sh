@@ -326,6 +326,7 @@ check_outbound() {
             print lp, rp, addr, proc
         }' "$WORK/ss" | while read -r lp rp addr proc; do
             grep -qx -- "$lp" "$WORK/lports" && continue        # inbound to one of our services
+            case "$addr" in 127.*|"[::1]"|"[::ffff:127."*) continue ;; esac  # loopback stays on the host
             case "$OUTBOUND_OK_PORTS" in *" $rp "*) continue ;; esac
             dest="$addr:$rp"
             grep -qxF -- "$dest" "$BASE/outbound" && continue

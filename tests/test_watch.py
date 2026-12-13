@@ -118,6 +118,7 @@ class TestValidator(unittest.TestCase):
         self.assertEqual(check_action("block_ip", ["198.51.100.9", "600"], self.rules)[-1], "600")
         self.assertEqual(check_action("kill_pid", [4242], self.rules), ["action", "kill_pid", "4242"])
         self.assertEqual(check_action("isolate_host", [], self.rules), ["action", "isolate_host"])
+        self.assertEqual(check_query("user", ["BS_TempeTyres_PD"]), ["query", "user", "BS_TempeTyres_PD"])
         self.assertEqual(check_query("ip", ["198.51.100.9", "30"]), ["query", "ip", "198.51.100.9", "--minutes", "30"])
 
     def test_invalid(self):
@@ -126,7 +127,7 @@ class TestValidator(unittest.TestCase):
             ("block_ip", ["2001:db8::1"]), ("block_ip", ["203.0.113.10"]), ("block_ip", ["198.51.100.9", "59"]),
             ("block_ip", ["198.51.100.9", "86401"]), ("block_ip", ["198.51.100.9", "1e3"]), ("block_ip", ["1.2.3.4;id"]),
             ("block_ip", [" 198.51.100.9"]), ("block_ip", ["127.0.0.1"]), ("block_ip", []), ("unblock_ip", ["x"]),
-            ("kill_pid", ["1"]), ("kill_pid", ["-9"]), ("kill_pid", [True]), ("revoke_session", ["Root"]),
+            ("kill_pid", ["1"]), ("kill_pid", ["-9"]), ("kill_pid", [True]), ("revoke_session", ["-rf"]), ("revoke_session", ["bob\n"]),
             ("revoke_session", ["a b"]), ("isolate_host", ["web-01"]), ("block_ip", "198.51.100.9"),
         ]
         for verb, args in cases:

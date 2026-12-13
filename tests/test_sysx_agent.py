@@ -80,6 +80,9 @@ class TestParsing(AgentCase):
         self.assertEqual(self.parse("--run-id r-1_x action unblock_ip 198.51.100.9")["run_id"], "r-1_x")
         self.assertEqual(self.parse("query ip 198.51.100.9 --minutes 30")["minutes"], 30)
         self.assertEqual(self.parse("query user deploy_1")["user"], "deploy_1")
+        # Real accounts on server-dusseldorf: capitals and underscores (SFTP customers).
+        self.assertEqual(self.parse("query user Pirelli_TempeTyres_FD")["user"], "Pirelli_TempeTyres_FD")
+        self.assertEqual(self.parse("query user first.last")["user"], "first.last")
         self.assertEqual(self.parse("diagnostic --interval 30 --threshold SSH_FAIL_PER_IP=5")["thresholds"],
                          {"SSH_FAIL_PER_IP": 5})
         self.assertEqual(self.parse("action isolate_host")["verb"], "isolate_host")
@@ -93,11 +96,14 @@ class TestParsing(AgentCase):
             "query passwd", "action block_ip 1.2.3.4", "action block_ip 1.2.3.4 60 extra",
             "action unblock_ip", "action isolate_host somehost", "pause now",
             "diagnostic --threshold NOPE=1", "diagnostic --interval 5", "--run-id 'a b' status",
-            "--run-id", "query user Root", "query user -rf", "query user " + "a" * 40,
+            "--run-id", "query user 1abc", "query user .x", "query user -rf", "query user " + "a" * 40,
         ):
             with self.subTest(text=text):
                 with self.assertRaises(self.a.Rejected):
                     self.parse(text)
+
+    def test_username_with_a_newline(self):
+        self.assertRaises(self.a.Rejected, self.a.parse_user, "bob\n")
 
     def test_ip_rules(self):
         for bad in ("1.2.3", "1.2.3.256", "01.2.3.4", "0.0.0.0", "127.0.0.1", "::1", "224.0.0.1", "fe80::1", "1.2.3.4/24"):
