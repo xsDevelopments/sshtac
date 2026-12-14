@@ -46,10 +46,24 @@ suspicious_procs() {
                 print "new process:", $0
         }' "$3" "$4"
 }
-# Test hook (no root, no loop): sysx-agent-diagnostic.sh --filter-procs LIMIT SELF NEW_PIDS PS_FILE
+# new_ports BASELINE CURRENT LO HI: listening ports (proto/port lines, sorted) not
+# in the baseline. UDP ports in the kernel's ephemeral range LO-HI are left out:
+# those are client sockets (DNS lookups by amavis workers, timesyncd), opened on a
+# random port and gone again, not services. TCP listeners count at any port.
+new_ports() {
+    comm -13 "$1" "$2" | awk -F/ -v lo="$3" -v hi="$4" '!($1 ~ /^udp/ && $2 + 0 >= lo && $2 + 0 <= hi)'
+}
+# Test hooks (no root, no loop):
+#   sysx-agent-diagnostic.sh --filter-procs LIMIT SELF NEW_PIDS PS_FILE
+#   sysx-agent-diagnostic.sh --new-ports BASELINE CURRENT LO HI
 if [ "${1:-}" = "--filter-procs" ]; then
     shift
     suspicious_procs "$@"
+    exit
+fi
+if [ "${1:-}" = "--new-ports" ]; then
+    shift
+    new_ports "$@"
     exit
 fi
 
@@ -203,11 +217,16 @@ check_logins() {
 }
 
 check_ports() {
+    local n lo hi
+    read -r lo hi 2>/dev/null < /proc/sys/net/ipv4/ip_local_port_range || { lo=32768; hi=60999; }
     listen_ports > "$WORK/ports"
-    comm -13 "$BASE/ports" "$WORK/ports" > "$WORK/ports.new"
-    local n
+    new_ports "$BASE/ports" "$WORK/ports" "$lo" "$hi" > "$WORK/ports.new"
     n=$(wc -l < "$WORK/ports.new")
-    if [ "$n" -ge "${T[NEW_LISTEN_PORTS]}" ] && [ "$n" -gt 0 ]; then
+    if [ "$n" -lt "${T[NEW_LISTEN_PORTS]}" ] || [ "$n" -eq 0 ]; then
+        rm -f "$PREV/ports.reported"
+    elif ! cmp -s "$WORK/ports.new" "$PREV/ports.reported"; then
+        # Reported once per change, not every cycle until the next --rebaseline.
+        cp "$WORK/ports.new" "$PREV/ports.reported"
         privread ss > "$WORK/ss"
         { echo "listening ports not in the baseline:"
           while read -r p; do

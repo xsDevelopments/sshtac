@@ -429,6 +429,25 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
 
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
+class TestDiagnosticNewPorts(unittest.TestCase):
+    """server-mail: amavis workers' DNS sockets (UDP, random high ports) were
+    reported as new listening ports every 30 s for two hours."""
+
+    def test_ephemeral_udp_is_not_a_service(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as d:
+            base, cur = Path(d, "base"), Path(d, "cur")
+            base.write_text("tcp/22614\ntcp/25\nudp/123\n")
+            cur.write_text("tcp/22614\ntcp/25\ntcp/4444\ntcp/45000\nudp/123\nudp/41963\nudp/5353\nudp/57324\n")
+            p = subprocess.run(["bash", str(SERVER / "sysx-agent-diagnostic.sh"), "--new-ports", str(base), str(cur),
+                                "32768", "60999"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # TCP listeners at any port; UDP outside the ephemeral range. Not udp/41963 or udp/57324.
+        self.assertEqual(p.stdout.split(), ["tcp/4444", "tcp/45000", "udp/5353"])
+
+
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestFirewallHashIgnoresBans(unittest.TestCase):
     """privread nfthash: fail2ban bans (either backend), sysx-agent blocks and
     packet counters don't change it; real rule changes do. Runs nft in a user + network
