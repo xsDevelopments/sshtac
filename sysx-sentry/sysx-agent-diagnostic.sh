@@ -341,16 +341,20 @@ check_outbound() {
     awk '$2 == "ESTAB" {
             nl = split($5, l, ":"); nr = split($6, r, ":")
             lp = l[nl]; rp = r[nr]; addr = $6; sub(":" rp "$", "", addr)
-            proc = ""; if (match($0, /users:\(\("[^"]*"/)) proc = substr($0, RSTART + 9, RLENGTH - 10)
-            print lp, rp, addr, proc
-        }' "$WORK/ss" | while read -r lp rp addr proc; do
+            proc = "-"; pid = "-"
+            if (match($0, /users:\(\("[^"]*"/)) proc = substr($0, RSTART + 9, RLENGTH - 10)
+            if (match($0, /users:\(\("[^"]*",pid=[0-9]+/)) { pid = substr($0, RSTART, RLENGTH); sub(/.*=/, "", pid) }
+            gsub(/[ \t]/, "_", proc)
+            print lp, rp, addr, pid, proc
+        }' "$WORK/ss" | while read -r lp rp addr pid proc; do
             grep -qx -- "$lp" "$WORK/lports" && continue        # inbound to one of our services
             case "$addr" in 127.*|"[::1]"|"[::ffff:127."*) continue ;; esac  # loopback stays on the host
             case "$OUTBOUND_OK_PORTS" in *" $rp "*) continue ;; esac
             dest="$addr:$rp"
             grep -qxF -- "$dest" "$BASE/outbound" && continue
             echo "$dest" >> "$BASE/outbound"
-            echo "new outbound connection to $dest (${proc:-unknown process})"
+            if [ "$pid" = - ]; then who="unknown process"; else who="$proc, pid $pid"; fi
+            echo "new outbound connection to $dest ($who)"
         done > "$WORK/out.new"
     if [ "$(wc -l < "$WORK/out.new")" -ge "${T[OUTBOUND_NEW_DESTS]}" ] && [ -s "$WORK/out.new" ]; then
         head -20 "$WORK/out.new" | section outbound
