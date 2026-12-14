@@ -287,8 +287,14 @@ class Engine:
                      discarded_actions=decision.discarded_actions, served_by=decision.served_by)
             colour = {"benign": "green", "suspicious": "yellow", "active_attack": "boldred"}[decision.verdict]
             self.notify(colour, f"  verdict: {decision.verdict}: {decision.rationale}")
+            ran = self.state.counts["executed"]
             for a in decision.actions:
                 self.process_action(a, d.report_id, received)
+            if self.state.counts["executed"] > ran:
+                # Contained: if it comes back once the block expires, the AI sees it afresh.
+                # daedalus: a scanner blocked for an hour returned and was only skipped.
+                with self._lock:
+                    self.state.repeats.pop(sig, None)
         if self.state.spend >= self.p["spend_ceiling_usd"]:
             self.stop("spend ceiling reached")
         self._changed()
@@ -414,7 +420,8 @@ class Engine:
                 if origin == "approved":
                     self.state.counts["approved"] += 1
                 self.state.executed_at.append(now)
-                self.state.containment.append(now - report_at)
+                if origin != "operator":
+                    self.state.containment.append(now - report_at)
                 self.state.executed[aid] = {"verb": verb, "words": words, "at": now}
                 if verb == "block_ip":
                     self.state.blocks[words[2]] = {"action_id": aid, "until": now + int(words[3])}
@@ -456,6 +463,21 @@ class Engine:
                 return f"{h.id}: already blocked by {active['action_id']}"
         self.execute(h.id, h.verb, h.words, h.reason, h.report_id, h.report_at, origin="approved")
         return f"approved {h.id}"
+
+    def operator_action(self, verb: str, args: list[str]) -> str:
+        """/block and /unblock: run now, as the human typed it. Validation and the
+        never-block list still apply; autonomy, policy and the breaker don't."""
+        try:
+            words = check_action(verb, args, self.rules)
+        except Invalid as e:
+            return f"not run: {e}"
+        with self._lock:
+            if self.state.paused:
+                return "watch mode is paused: resume first (Shift+F9 or /resume)"
+            self.state.action_seq += 1
+            aid = f"A{self.state.action_seq}"
+        ok = self.execute(aid, verb, words, "operator command", "", self.clock(), origin="operator")
+        return f"{aid}: {' '.join(words[1:])} {'done' if ok else 'failed'}"
 
     def reject(self, aid: str | None = None) -> str:
         with self._lock:

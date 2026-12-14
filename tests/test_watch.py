@@ -399,6 +399,37 @@ class TestEngine(unittest.TestCase):
         self.assertTrue(eng.state.breaker)
         self.assertIn("within an hour", eng.state.breaker)
 
+    def test_a_contained_repeat_is_seen_afresh(self):
+        """daedalus: a scanner blocked for an hour came back and its report was skipped as a repeat."""
+        eng, log, clock, _ = make_engine(profile(circuit_breaker={"max_repeat_invocations": 3}))
+        scan = "FAKE_VERDICT suspicious\n[ssh_auth]\nfailed logins: 10 from 198.51.100.7"
+        for i in range(3):
+            eng.handle_delta(report(scan, rid=f"aaaa000{i}"))
+            clock.advance(90 * 60)
+        eng.handle_delta(report(scan, rid="aaaa0003"))
+        self.assertEqual(len(log.of("delta_skipped")), 1)
+        # Same report, but this time the AI blocked: the count starts over.
+        eng.state.repeats.clear()
+        blocked = "FAKE_VERDICT active_attack\nFAKE_ACTION block_ip 198.51.100.7 3600\n[ssh_auth]\nfailed logins: 10 from 198.51.100.7"
+        for i in range(5):
+            eng.handle_delta(report(blocked, rid=f"bbbb000{i}"))
+            clock.advance(90 * 60)
+        self.assertEqual(len(log.of("action_executed")), 5)
+        self.assertEqual(len(log.of("delta_skipped")), 1)
+
+    def test_operator_block_runs_now(self):
+        eng, log, _, _ = make_engine(profile(autonomy="propose"))
+        self.assertIn("done", eng.operator_action("block_ip", ["198.51.100.7", "600"]))
+        (ev,) = log.of("action_executed")
+        self.assertEqual(ev["origin"], "operator")
+        self.assertEqual(ev["words"], ["action", "block_ip", "198.51.100.7", "600"])
+        self.assertIn("198.51.100.7", eng.state.blocks)
+        self.assertEqual(eng.state.containment, [])  # not an AI response time
+        self.assertIn("never-block", eng.operator_action("block_ip", ["10.8.0.5"]))
+        self.assertIn("not run", eng.operator_action("block_ip", []))
+        self.assertIn("done", eng.operator_action("unblock_ip", ["198.51.100.7"]))
+        self.assertNotIn("198.51.100.7", eng.state.blocks)
+
     def test_repeats_count_per_distinct_report(self):
         """server-agr: a backup cron alternated two process reports for 12 hours. Counting
         "in a row" missed that; once tripped, every processes report was skipped, new or not."""
