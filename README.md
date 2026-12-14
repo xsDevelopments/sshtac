@@ -296,7 +296,8 @@ for approval, a tripped circuit breaker, a missed heartbeat, or a pause.
 | Pause / resume (also sets the server's pause flag) | **Shift+F9**, or `/pause` `/resume` |
 | Stop, and see the run summary | **Ctrl+F9**, or `/stop` |
 | Approve / reject a held action | **F8** / **F12** in the watch window, or `/approve [id]` `/reject [id]` |
-| Tell the AI something (trusted) | `/note IP 203.0.113.7 is our pen tester` |
+| Tell the AI something (trusted) | `/note IP 203.0.113.7 is our pen tester` (context for its next call, which comes with the next anomaly) |
+| Block or unblock an address yourself, now | `/block 203.0.113.7 [ttl]` `/unblock 203.0.113.7` (the never-block list still applies) |
 | Mark an action as a false positive | `/note reversed A3` (an `unblock_ip` of a run's own block counts too) |
 | Clear a tripped breaker | `/breaker reset` |
 

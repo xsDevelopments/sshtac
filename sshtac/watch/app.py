@@ -483,7 +483,7 @@ class WatchApp:
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._ticker, daemon=True).start()
         self.update_status()
-        self.say("Commands: /note <text> · /pause · /resume · /approve [id] · /reject [id] · /status · "
+        self.say("Commands: /block <ip> [ttl] · /unblock <ip> · /note <text> · /pause · /resume · /approve [id] · /reject [id] · /status · "
                  "/breaker reset · /stop · /help. Typing anything else pauses watch mode.", "dim")
         self._control_loop()
         return 0
@@ -559,6 +559,8 @@ class WatchApp:
             cmd, _, rest = line.partition(" ")
             if cmd == "/note":
                 self.say(eng.add_note(rest), "green")
+            elif cmd in ("/block", "/unblock"):
+                self.say(eng.operator_action(cmd[1:] + "_ip", rest.split()), "green")
             elif cmd == "/pause":
                 self.say(eng.pause("/pause"), "dim")
             elif cmd == "/resume":
@@ -577,8 +579,8 @@ class WatchApp:
             elif cmd == "/stop":
                 self.stop("/stop")  # the next Enter closes the window
             elif cmd in ("/help", "/?"):
-                self.say("/note <text>: trusted context for the next AI call (/note reversed A3 marks a false "
-                         "positive) · /pause /resume · /approve [id] /reject [id] (or F8/F12) · /status · "
+                self.say("/block <ip> [ttl] /unblock <ip>: run now · /note <text>: context for the next AI "
+                         "call, not a command (/note reversed A3 marks a false positive) · /pause /resume · /approve [id] /reject [id] (or F8/F12) · /status · "
                          "/breaker reset · /stop (or Ctrl+F9). F9 switches to your shell window.", "dim")
             else:
                 self.say(eng.pause("you typed in the control pane") + ". Use /note to add context without pausing.",
