@@ -247,9 +247,9 @@ class Engine:
             repeat, times, verdicts = seen
             # A runaway (the same report every few minutes) trips the breaker. A slow,
             # recurring one (a scanner back every hour or two) is only skipped: tripping
-            # on it left the next real attack held for approval on daedalus.
+            # on it left the next real attack held for approval.
             fast = len(times) == limit + 1 and times[-1] - times[0] <= REPEAT_WINDOW
-            # Judged benign every time: noise, not a runaway. server-mail: one new snap
+            # Judged benign every time: noise, not a runaway. Seen live: one new snap
             # unit, reported every cycle, held every later action for approval.
             benign = verdicts == {"benign"}
             paused = self.state.paused
@@ -305,7 +305,7 @@ class Engine:
                 self.process_action(a, d.report_id, received)
             if self.state.counts["executed"] > ran:
                 # Contained: if it comes back once the block expires, the AI sees it afresh.
-                # daedalus: a scanner blocked for an hour returned and was only skipped.
+                # Seen live: a scanner blocked for an hour returned and was only skipped.
                 with self._lock:
                     self.state.repeats.pop(sig, None)
         if self.state.spend >= self.p["spend_ceiling_usd"]:
@@ -354,7 +354,7 @@ class Engine:
             self._reject(aid, verb, args, f"{words[2]} is already blocked by this run", report_id)
             return
         if verb == "block_ip" and words[2] in self.state.blocks:
-            # Back after its block expired (daedalus: 77.239.124.237 returned the minute
+            # Back after its block expired (seen live: one returned the minute
             # its hour was up): each block lasts twice as long as the one before.
             prior = self.state.blocks[words[2]]
             ttl = min(max(int(words[3]), 2 * prior["ttl"]), self.rules.ttl_max)

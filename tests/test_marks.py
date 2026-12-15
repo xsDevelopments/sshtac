@@ -42,7 +42,7 @@ class TestMarks(unittest.TestCase):
         self.assertIn("cleared", r.note)
 
     def test_cleared_with_empty_history(self):
-        """samad-mswt23: `clear` with no history yet left the mark below the new output, and
+        """Seen live: `clear` with no history yet left the mark below the new output, and
         copying 37 lines gave 1 line; once the output grew past it, its start went missing."""
         m = mark_at(st(0, 21), "root@web:~# ")
         self.assertEqual(capture_range(m, st(0, 6)).start, 0)

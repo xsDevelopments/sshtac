@@ -136,7 +136,7 @@ class TestValidator(unittest.TestCase):
         self.assertEqual(check_action("block_ip", ["198.51.100.9", "600"], self.rules)[-1], "600")
         self.assertEqual(check_action("kill_pid", [4242], self.rules), ["action", "kill_pid", "4242"])
         self.assertEqual(check_action("isolate_host", [], self.rules), ["action", "isolate_host"])
-        self.assertEqual(check_query("user", ["BS_TempeTyres_PD"]), ["query", "user", "BS_TempeTyres_PD"])
+        self.assertEqual(check_query("user", ["BS_WidgetShop_PD"]), ["query", "user", "BS_WidgetShop_PD"])
         self.assertEqual(check_query("ip", ["198.51.100.9", "30"]), ["query", "ip", "198.51.100.9", "--minutes", "30"])
 
     def test_invalid(self):
@@ -434,7 +434,7 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(dict(a.tmux.sets)[app.ALERT_OPT], "1")
 
     def test_benign_repeats_are_skipped_without_tripping(self):
-        """server-mail: a new snap unit, judged benign three times, tripped the breaker two
+        """Seen live: a new snap unit, judged benign three times, tripped the breaker two
         minutes into the run, and every later action would have waited for approval."""
         unit = "[services]\nunits/timers not in the baseline:\n  snap.lxd.workaround.service"
         for verdicts, trips in ((["benign"] * 3, False), (["benign", "suspicious", "benign"], True)):
@@ -451,7 +451,7 @@ class TestEngine(unittest.TestCase):
                 self.assertEqual(bool(log.of("page")), trips)
 
     def test_slow_repeats_are_skipped_without_tripping(self):
-        """daedalus: one scanner came back every 1-2 hours. Its 4th report tripped the breaker,
+        """Seen live: one scanner came back every 1-2 hours. Its 4th report tripped the breaker,
         and a real attack hours later was held instead of blocked."""
         eng, log, clock, pages = make_engine(profile(circuit_breaker={"max_repeat_invocations": 3}))
         scan = "FAKE_VERDICT suspicious\n[ssh_auth]\nfailed logins: 10 from 198.51.100.7"
@@ -470,7 +470,7 @@ class TestEngine(unittest.TestCase):
         self.assertIn("within an hour", eng.state.breaker)
 
     def test_helper_retries_when_ssh_cannot_connect(self):
-        """daedalus: under attack, sshd's MaxStartups dropped the AI's own queries."""
+        """Seen live: under attack, sshd's MaxStartups dropped the AI's own queries."""
         from sshtac.watch.helper import Helper, Target
 
         def runner(codes):
@@ -494,7 +494,7 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len(calls), 1)  # the server answered: no retry
 
     def test_a_contained_repeat_is_seen_afresh(self):
-        """daedalus: a scanner blocked for an hour came back and its report was skipped as a repeat."""
+        """Seen live: a scanner blocked for an hour came back and its report was skipped as a repeat."""
         eng, log, clock, _ = make_engine(profile(circuit_breaker={"max_repeat_invocations": 3}))
         scan = "FAKE_VERDICT suspicious\n[ssh_auth]\nfailed logins: 10 from 198.51.100.7"
         for i in range(3):
@@ -559,7 +559,7 @@ class TestEngine(unittest.TestCase):
         self.assertNotIn("198.51.100.7", eng.state.blocks)
 
     def test_repeats_count_per_distinct_report(self):
-        """server-agr: a backup cron alternated two process reports for 12 hours. Counting
+        """Seen live: a backup cron alternated two process reports for 12 hours. Counting
         "in a row" missed that; once tripped, every processes report was skipped, new or not."""
         eng, log, _, _ = make_engine(profile(circuit_breaker={"max_repeat_invocations": 2}))
         for i in range(4):
@@ -592,7 +592,7 @@ class TestEngine(unittest.TestCase):
                             sig(fail.format(40, "198.51.100.8", 40), "ssh_auth"))
         res = "[resources]\nload {} on 2 CPUs\n 10:00:0{} up 3 days, load average: 1, 2, 3\nMem: 100 {} 3"
         self.assertEqual(sig(res.format("4.1", 1, 50), "resources"), sig(res.format("5.0", 2, 60), "resources"))
-        sudo = "[sudo]\n{} daedalus sudo[{}]: root : TTY=pts/2 ; USER=sysx-agent ; COMMAND=status"
+        sudo = "[sudo]\n{} web-01 sudo[{}]: root : TTY=pts/2 ; USER=sysx-agent ; COMMAND=status"
         self.assertEqual(sig(sudo.format("2026-12-11T22:48:30-0500", 997130), "sudo"),
                          sig(sudo.format("2026-12-12T01:02:03-0500", 12), "sudo"))
         self.assertNotEqual(sig("[web]\nx", "web"), sig("[web]\nx", "processes"))

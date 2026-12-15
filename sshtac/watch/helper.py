@@ -78,7 +78,7 @@ class Helper:
     """Runs helper subcommands over SSH. Thread-safe (no shared state)."""
 
     # ssh exits 255 when it can't connect. Under a brute-force attack sshd's
-    # MaxStartups drops new connections at random, ours included (daedalus).
+    # MaxStartups drops new connections at random, ours included.
     RETRY_DELAYS = (2.0, 5.0)
 
     def __init__(self, target: Target, run_id: str = "", timeout: float = 60.0,

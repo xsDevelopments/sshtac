@@ -80,8 +80,8 @@ class TestParsing(AgentCase):
         self.assertEqual(self.parse("--run-id r-1_x action unblock_ip 198.51.100.9")["run_id"], "r-1_x")
         self.assertEqual(self.parse("query ip 198.51.100.9 --minutes 30")["minutes"], 30)
         self.assertEqual(self.parse("query user deploy_1")["user"], "deploy_1")
-        # Real accounts on server-dusseldorf: capitals and underscores (SFTP customers).
-        self.assertEqual(self.parse("query user Pirelli_TempeTyres_FD")["user"], "Pirelli_TempeTyres_FD")
+        # Real accounts look like this: capitals and underscores (SFTP customers).
+        self.assertEqual(self.parse("query user Acme_WidgetShop_FD")["user"], "Acme_WidgetShop_FD")
         self.assertEqual(self.parse("query user first.last")["user"], "first.last")
         self.assertEqual(self.parse("diagnostic --interval 30 --threshold SSH_FAIL_PER_IP=5")["thresholds"],
                          {"SSH_FAIL_PER_IP": 5})
@@ -350,7 +350,7 @@ class TestInstallIsolateRules(unittest.TestCase):
     ${v4:+...} once ended the expansion early and broke every install."""
 
     CASES = {
-        "one v4": ("202.171.191.188", "{ 202.171.191.188 }", None),
+        "one v4": ("203.0.113.30", "{ 203.0.113.30 }", None),
         "v4 + vpn": ("203.0.113.10 10.8.0.0/24", "{ 203.0.113.10, 10.8.0.0/24 }", None),
         "mixed": ("2001:db8::1 203.0.113.10 2001:db8:1::/48", "{ 203.0.113.10 }", "{ 2001:db8::1, 2001:db8:1::/48 }"),
         "v6 only": ("2001:db8::1", None, "{ 2001:db8::1 }"),
@@ -430,14 +430,14 @@ class TestDiagnosticProcessFilter(unittest.TestCase):
         flagged = [line.split()[2] for line in p.stdout.splitlines()]
         # 701: busy for 2 minutes; 702: in /tmp; 703: busy for a day; 705: miner name and ./;
         # 708, 709: an interpreter running a script in /tmp or /dev/shm. Not 706, 707: a backup
-        # job's rsync and ssh only take a /tmp file as an argument (seen live on server-agr);
+        # job's rsync and ssh only take a /tmp file as an argument (seen live);
         # not 710: the script is in /opt, /tmp/out is its argument; not 711: /tmpfoo isn't /tmp.
         self.assertEqual(flagged, ["701", "702", "703", "705", "708", "709"])
 
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestDiagnosticNewPorts(unittest.TestCase):
-    """server-mail: amavis workers' DNS sockets (UDP, random high ports) were
+    """Seen live: amavis workers' DNS sockets (UDP, random high ports) were
     reported as new listening ports every 30 s for two hours."""
 
     def test_ephemeral_udp_is_not_a_service(self):
@@ -456,7 +456,7 @@ class TestDiagnosticNewPorts(unittest.TestCase):
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestDiagnosticNewUnits(unittest.TestCase):
-    """server-mail: one new snap unit was reported every 30 s for hours."""
+    """Seen live: one new snap unit was reported every 30 s for hours."""
 
     def test_a_new_unit_is_reported_once(self):
         import subprocess
@@ -488,22 +488,22 @@ class TestDiagnosticNewUnits(unittest.TestCase):
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestDiagnosticWeb(unittest.TestCase):
-    """samad-mswt23: an SQL injection scan from rotating addresses went unseen: the sites
+    """Seen live: an SQL injection scan from rotating addresses went unseen: the sites
     log to their own folders, and the patterns missed EXTRACTVALUE and UNION SELECT."""
 
     # Seen live (addresses changed).
     ATTACKS = [
-        "/tyre/michelin/XZT/8.5R17.5/%29%2F%2A%2A%2FAnD%2F%2A%2A%2F%28366124050%3D366124050AND%2F%2A%2A%2F"
+        "/shop/brand/model/8.5R17.5/%29%2F%2A%2A%2FAnD%2F%2A%2A%2F%28366124050%3D366124050AND%2F%2A%2A%2F"
         "extrAcTVALUe%289152%2CCOnCAt%280x7e%2C%28%28sElECT%2F%2A%2A%2F%28Elt%289152%3D9152%2C1%29%29%29%29%2C0X7e%29%29",
-        "/tyre/HANKOOK/ION/255-40R20/1033165%27%20UNION%20ALL%20SELECT%20%27jquipmprxv%27--%20oarcxb",
-        "/tyre/HANKOOK/ION/255-40R20/%29%20AND%20%28196754163%3D196754163%20UNION%20ALL%20SELECT%20%27jq%27--%20oarcxb",
+        "/shop/brand/model/255-40R20/1033165%27%20UNION%20ALL%20SELECT%20%27abcdefghij%27--%20klmnop",
+        "/shop/brand/model/255-40R20/%29%20AND%20%28196754163%3D196754163%20UNION%20ALL%20SELECT%20%27jq%27--%20klmnop",
         # and other usual forms
         "/p?id=1+union+select+1,2", "/p?id=1/**/uNion/**/all/**/sElect(1)", "/p?id=1%2527%2520or%25201%253D1",
         "/p?id=sleep(5)", "/p?id=1;waitfor%20delay%20'0:0:5'", "/p?q=information_schema.tables",
         "/p?id=1' or 1=1", '/p?id=1 union select 1 from \\"x\\"',
     ]
     ORDINARY = [
-        "/tyre/michelin/XZT/8.5R17.5/", "/search?q=credit+union+and+select+tyres", "/search?q=tom%27s+tyres+and+2+rims",
+        "/shop/brand/model/8.5R17.5/", "/search?q=credit+union+and+select+items", "/search?q=tom%27s+shop+and+2+rims",
         "/p?sleep=8&size=255%2F40R20", "/api?filter=(width=255)and(rim=20)", "/blog/how-to-select-a-union-rep",
     ]
 
@@ -595,7 +595,7 @@ table ip filter {
         return
     }
     chain ufw-user-input {
-        ip saddr 120.23.173.91 counter reject
+        ip saddr 192.0.2.91 counter reject
         tcp dport 22614 counter accept
     }
     chain other {
@@ -614,8 +614,8 @@ table inet sysx_agent {
         ("nft backend ban", "add element inet f2b-table addr-set-sshd { 10.0.0.1 }", False),
         ("nft backend unban", "delete element inet f2b-table addr-set-sshd { 1.2.3.4 }", False),
         ("iptables backend ban", "add rule ip filter f2b-sshd ip saddr 10.9.9.9 reject", False),
-        # samad-mswt23: fail2ban's ufw action; every ban and unban was reported.
-        ("ufw backend ban", "insert rule ip filter ufw-user-input ip saddr 49.176.110.41 counter reject", False),
+        # Seen live: fail2ban's ufw action; every ban and unban was reported.
+        ("ufw backend ban", "insert rule ip filter ufw-user-input ip saddr 192.0.2.41 counter reject", False),
         ("ufw ban on ports", "insert rule ip filter ufw-user-input ip saddr 9.9.9.8 tcp dport { 80, 443 } counter drop",
          False),
         ("ufw tcp-reset ban", "insert rule ip filter ufw-user-input ip saddr 9.9.9.7 tcp dport 80 reject with tcp reset",
@@ -689,15 +689,15 @@ class TestInstallWritesKeys(unittest.TestCase):
             ak, k1, k2 = Path(d, "ak"), Path(d, "k1.pub"), Path(d, "k2.pub")
             k1.write_text(self.K1 + "\n")
             k2.write_text(self.K2 + "\n")
-            ak.write_text(f'{self.OPTS}"139.99.88.92,202.171.191.188" {self.K1}\n')
-            self.assertEqual(self.run_keys(ak, "103.230.159.78 202.171.191.188"), "1")
-            self.assertEqual(ak.read_text(), f'{self.OPTS}"103.230.159.78,202.171.191.188" {self.K1}\n')
-            self.assertEqual(self.run_keys(ak, "103.230.159.78", k1), "1")  # no duplicate
+            ak.write_text(f'{self.OPTS}"198.51.100.20,203.0.113.30" {self.K1}\n')
+            self.assertEqual(self.run_keys(ak, "192.0.2.10 203.0.113.30"), "1")
+            self.assertEqual(ak.read_text(), f'{self.OPTS}"192.0.2.10,203.0.113.30" {self.K1}\n')
+            self.assertEqual(self.run_keys(ak, "192.0.2.10", k1), "1")  # no duplicate
             with ak.open("a") as f:
                 f.write(f"# a note\n{self.K2}\n")  # unrestricted, added by hand
-            self.assertEqual(self.run_keys(ak, "103.230.159.78"), "2")
+            self.assertEqual(self.run_keys(ak, "192.0.2.10"), "2")
             self.assertEqual(ak.read_text().splitlines(),
-                             [f'{self.OPTS}"103.230.159.78" {self.K1}', f'{self.OPTS}"103.230.159.78" {self.K2}'])
+                             [f'{self.OPTS}"192.0.2.10" {self.K1}', f'{self.OPTS}"192.0.2.10" {self.K2}'])
             fresh = Path(d, "fresh")
             self.assertEqual(self.run_keys(fresh, "1.2.3.4", k1), "1")
             self.assertEqual(fresh.read_text(), f'{self.OPTS}"1.2.3.4" {self.K1}\n')
