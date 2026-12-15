@@ -325,13 +325,17 @@ check_services() {
     local newfail newunits
     newfail=$(comm -13 "$PREV/failed" "$WORK/failed" 2>/dev/null)
     [ -f "$PREV/failed" ] || newfail=""
-    newunits=$(comm -13 "$BASE/units" "$WORK/units")
+    # Reported once, when it appears, not every cycle until the next --rebaseline.
+    comm -13 "$BASE/units" "$WORK/units" > "$WORK/units.new"
+    newunits=$(comm -13 "$PREV/units.reported" "$WORK/units.new" 2>/dev/null)
+    [ -f "$PREV/units.reported" ] || newunits=$(cat "$WORK/units.new")
     if { [ -n "$newfail" ] && [ "$(printf '%s\n' "$newfail" | wc -l)" -ge "${T[FAILED_UNITS]}" ]; } || [ -n "$newunits" ]; then
         { [ -n "$newfail" ] && { echo "newly failed units:"; printf '  %s\n' $newfail; }
           [ -n "$newunits" ] && { echo "units/timers not in the baseline:"; printf '  %s\n' $newunits; }
           echo "timers:"; systemctl list-timers --all --no-legend --no-pager 2>/dev/null | head -15; } | section services
     fi
     cp "$WORK/failed" "$PREV/failed"
+    cp "$WORK/units.new" "$PREV/units.reported"
 }
 
 check_outbound() {

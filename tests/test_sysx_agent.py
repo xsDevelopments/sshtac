@@ -455,6 +455,38 @@ class TestDiagnosticNewPorts(unittest.TestCase):
 
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
+class TestDiagnosticNewUnits(unittest.TestCase):
+    """server-mail: one new snap unit was reported every 30 s for hours."""
+
+    def test_a_new_unit_is_reported_once(self):
+        import subprocess
+
+        script = r"""
+        eval "$(sed -n '/^check_services()/,/^}/p' "$1")"
+        BASE=$2/base PREV=$2/prev WORK=$2/work; mkdir -p "$BASE" "$PREV" "$WORK"
+        declare -A T=([FAILED_UNITS]=1)
+        FAILED="" UNITS="a b"
+        systemctl() { [ "$1" = --failed ] && printf '%s\n' $FAILED; }
+        unit_names() { printf '%s\n' $UNITS; }
+        section() { grep '^  ' | tr -d ' ' | paste -sd, ; }
+        unit_names > "$BASE/units"
+        step() { echo "$1:$(check_services)"; }
+        step quiet
+        UNITS="a b x";   step x-appears;  step x-again
+        UNITS="a b x y"; step y-appears;  step y-again
+        FAILED="a";      step a-fails;    step a-again
+        UNITS="a b y";   step x-gone
+        UNITS="a b x y"; step x-returns
+        """
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", "-c", script, "t", str(SERVER / "sysx-agent-diagnostic.sh"), d],
+                               capture_output=True, text=True, timeout=30, env={**os.environ, "LC_ALL": "C"})
+        self.assertEqual(p.stdout.split(), [
+            "quiet:", "x-appears:x", "x-again:", "y-appears:y", "y-again:", "a-fails:a", "a-again:",
+            "x-gone:", "x-returns:x"], p.stderr)
+
+
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestFirewallHashIgnoresBans(unittest.TestCase):
     """privread nfthash: fail2ban bans (either backend), sysx-agent blocks and
     packet counters don't change it; real rule changes do. Runs nft in a user + network

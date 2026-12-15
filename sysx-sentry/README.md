@@ -177,7 +177,7 @@ sudo -u sysx-agent /usr/local/bin/sysx-agent diagnostic --rebaseline
 | 7 | `web` | Requests from one IP, 5xx count or probe-looking paths cross their limits |
 | 8 | `firewall` | The ruleset changes outside sysx-agent's own tables |
 | 9 | `integrity` | passwd/shadow/group/sudoers/sshd_config/crontabs/systemd units/authorized_keys change, or a binary in `/usr/bin`/`/usr/sbin` changes |
-| 10 | `services` | A unit newly fails, or a new unit or timer appears |
+| 10 | `services` | A unit newly fails, or a new unit or timer appears (reported once) |
 | 11 | `outbound` | A new outbound connection to a port outside `OUTBOUND_OK_PORTS` |
 
 Each report starts with `SUMMARY triggered=<checks> host=<name> interval=<s>`,
