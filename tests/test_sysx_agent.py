@@ -568,6 +568,26 @@ class TestDiagnosticWeb(unittest.TestCase):
             self.assertIn(f"answered ( 200 ) from {ip}\n", self.findings((ip, self.ATTACKS[1], 200)))
 
     @unittest.skipIf(os.geteuid() == 0, "root can open everything")
+    def test_start_up_lists_one_log_per_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            for p in ("a", "b", "shut"):
+                Path(d, p, "logs").mkdir(parents=True)
+            for p in ("a/logs/a-access.log", "b/logs/b-access.log", "b/logs/c-access.log"):
+                Path(d, p).write_text("x\n")
+            Path(d, "b/logs/c-access.log").chmod(0)
+            Path(d, "shut/logs").chmod(0)
+            try:
+                out = self.sh("--web-summary", f"{d}/*/logs/*access*.log")
+            finally:
+                Path(d, "shut/logs").chmod(0o700)
+            self.assertEqual(out.splitlines(), [
+                "@@INFO web check: reading 2 access logs:", f"@@INFO - {d}/a/logs/a-access.log",
+                f"@@INFO - {d}/b/logs/b-access.log",
+                "@@INFO web check: cannot open 1 log folders:", f"@@INFO - {d}/shut/logs",
+                "@@INFO web check: no permission to read 1 logs:", f"@@INFO - {d}/b/logs/c-access.log"])
+            self.assertEqual(self.sh("--web-summary", f"{d}/none/*.log"), "@@INFO web check: reading 0 access logs\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can open everything")
     def test_locked_log_folders_are_named(self):
         """Seen live: site logs in folders only the site's own group could open were missed silently."""
         with tempfile.TemporaryDirectory() as d:

@@ -75,6 +75,27 @@ web_locked() {
         [ -d "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; } && [[ "$d" =~ ^[A-Za-z0-9_./:@+-]+$ ]] && printf '%s\n' "$d"
     done | sort -u
 }
+# web_summary "PATTERN...": said once when a run starts: the logs read and what is
+# missing, one per line.
+web_summary() {
+    local f n=0 ok="" no="" shut nl=$'\n'
+    while IFS= read -r f; do
+        n=$((n + 1)); [ "$n" -gt "$WEB_MAX" ] && continue
+        if [ -r "$f" ]; then ok="$ok$f$nl"; else no="$no$f$nl"; fi
+    done < <(web_log_files "$1")
+    shut=$(web_locked "$1")
+    web_list "web check: reading %d access logs" "$ok"
+    [ "$n" -gt "$WEB_MAX" ] && echo "@@INFO web check: only the first $WEB_MAX of $n logs are used"
+    [ -n "$shut" ] && web_list "web check: cannot open %d log folders" "$shut$nl"
+    [ -n "$no" ] && web_list "web check: no permission to read %d logs" "$no"
+    return 0
+}
+web_list() {  # web_list FORMAT LINES: a heading with the count, then "- item" lines
+    local count
+    count=$(printf %s "$2" | grep -c .)
+    printf "@@INFO $1$([ "$count" -gt 0 ] && echo :)\n" "$count"
+    printf %s "$2" | sed 's/^/@@INFO - /'
+}
 # web_findings FILE NAME REQS_PER_IP 5XX ODD_PATHS SQLI: what is worth reporting in
 # these new log lines (combined format, with or without Apache's vhost:port in front),
 # or nothing. SQL injection is matched on the
@@ -137,6 +158,7 @@ web_findings() {
 #   sysx-agent-diagnostic.sh --filter-procs LIMIT SELF NEW_PIDS PS_FILE
 #   sysx-agent-diagnostic.sh --new-ports BASELINE CURRENT LO HI
 #   sysx-agent-diagnostic.sh --web-log-files "PATTERN..."
+#   sysx-agent-diagnostic.sh --web-summary "PATTERN..."
 #   sysx-agent-diagnostic.sh --web-locked "PATTERN..."   (install.sh uses this)
 #   sysx-agent-diagnostic.sh --web-findings FILE NAME REQS_PER_IP 5XX ODD_PATHS SQLI
 if [ "${1:-}" = "--filter-procs" ]; then
@@ -152,6 +174,11 @@ fi
 if [ "${1:-}" = "--web-log-files" ]; then
     shift
     web_log_files "$@"
+    exit
+fi
+if [ "${1:-}" = "--web-summary" ]; then
+    shift
+    web_summary "$@"
     exit
 fi
 if [ "${1:-}" = "--web-locked" ]; then
@@ -455,14 +482,7 @@ check_outbound() {
 ALL_CHECKS=(ssh_auth sudo logins ports processes resources web firewall integrity services outbound)
 
 # ----------------------------------------------------------------- loop
-web_ok=0 web_no="" web_n=0
-while IFS= read -r f; do
-    web_n=$((web_n + 1)); [ "$web_n" -gt "$WEB_MAX" ] && continue
-    if [ -r "$f" ]; then web_ok=$((web_ok + 1)); else web_no="$web_no $f"; fi
-done < <(web_log_files "$WEB_LOGS")
-web_shut=$(web_locked "$WEB_LOGS" | tr '\n' ' ')
-[ "$web_n" -gt "$WEB_MAX" ] && web_n="; only the first $WEB_MAX of $web_n" || web_n=""
-echo "@@INFO web check: reading $web_ok access logs$web_n${web_shut:+; cannot open folders: ${web_shut:0:500}}${web_no:+; no permission to read:${web_no:0:500}}"
+web_summary "$WEB_LOGS"
 while :; do
     : > "$WORK/report"
     : > "$WORK/triggered"

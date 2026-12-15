@@ -4,6 +4,7 @@
 
 - The web check finds per-site logs in `/var/log/apache2/`, `/var/log/nginx/` and `/var/log/httpd/` by itself, reads
   Apache's `other_vhosts_access.log`, and skips PHP-FPM logs. `install.sh` updates `web_logs` unless you edited it.
+- A run starts by listing the web logs it reads, one per line.
 - It names log folders that `sysx-agent` can't open, which were missed without a word. `install.sh` prints the command
   that gives access to each.
 
