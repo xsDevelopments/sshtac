@@ -1,0 +1,8 @@
+SUMMARY triggered=ssh_auth host=web-01 interval=60
+[ssh_auth]
+failed logins: 412 from 198.51.100.23
+failed logins: 37 from 192.0.2.44
+accepted this interval: 0  failed: 449
+[quiet] sudo logins ports processes resources web firewall integrity services outbound
+FAKE_VERDICT active_attack
+FAKE_ACTION block_ip 198.51.100.23 3600

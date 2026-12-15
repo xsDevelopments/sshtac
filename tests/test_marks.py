@@ -1,6 +1,6 @@
 import unittest
 
-from sshtac.marks import Mark, PaneState, capture_range, mark_at
+from sshtac.marks import Mark, PaneState, capture_range, mark_at, marked_line
 
 
 def st(history_size: int, cursor_y: int, limit: int = 50_000) -> PaneState:
@@ -38,8 +38,31 @@ class TestMarks(unittest.TestCase):
 
     def test_mark_below_cursor_clamped(self):
         r = capture_range(Mark(line=50, history_size=0), st(0, 5))
-        self.assertEqual((r.start, r.end), (5, 5))
-        self.assertIn("below the cursor", r.note)
+        self.assertEqual((r.start, r.end), (0, 5))
+        self.assertIn("cleared", r.note)
+
+    def test_cleared_with_empty_history(self):
+        """Seen live: `clear` with no history yet left the mark below the new output, and
+        copying 37 lines gave 1 line; once the output grew past it, its start went missing."""
+        m = mark_at(st(0, 21), "root@web:~# ")
+        self.assertEqual(capture_range(m, st(0, 6)).start, 0)
+        for state in (st(0, 30), st(23, 37)):
+            at = marked_line(m, state)
+            self.assertEqual(at, 21 - state.history_size)
+            r = capture_range(m, state, "115590 GET /js/postcode.js")
+            self.assertEqual((r.start, r.end), (-state.history_size, state.cursor_y))
+            self.assertIn("cleared", r.note)
+            r = capture_range(m, state, "root@web:~# zgrep -c x")  # still on its prompt
+            self.assertEqual((r.start, r.note), (at, None))
+
+    def test_marked_line_is_only_compared_when_it_means_something(self):
+        for text in ("", "copying 50%", "copying 50 %", "some output"):
+            self.assertIsNone(marked_line(mark_at(st(0, 5), text), st(0, 9)), text)
+        for text in ("t$ ", "root@web:~# ", "host%", "❯"):
+            self.assertEqual(marked_line(mark_at(st(0, 5), text), st(0, 9)), 5, text)
+        m = mark_at(PaneState(0, 5, 100, width=80), "$")
+        self.assertIsNone(marked_line(m, PaneState(0, 9, 100, width=60)))  # resized
+        self.assertIsNone(marked_line(m, PaneState(100, 9, 100, width=80)))  # history full
 
     def test_history_limit_flagged(self):
         r = capture_range(mark_at(st(2000, 10)), st(2000, 20, limit=2000))

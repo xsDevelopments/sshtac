@@ -243,6 +243,7 @@ class TestEndToEnd(unittest.TestCase):
 
     def test_1h_version_name_and_paste_key(self):
         self.assertIn(__version__, tmux("show-options", "-gv", "status-left"))
+        self.assertEqual(tmux("show-options", "-gv", "set-titles").strip(), "on")
         self.assertIn("paste-buffer -p", tmux("list-keys", "-T", "root", "S-F6"))
         self.assertIn("approve --auto", tmux("list-keys", "-T", "root", "S-F8"))
         try:
@@ -387,6 +388,28 @@ class TestEndToEnd(unittest.TestCase):
         tmux("send-keys", "-t", self.shell, "-X", "select-line")
         tmux("send-keys", "-t", self.shell, "-X", "copy-pipe-and-cancel")
         self.assertTrue(wait_for(lambda: self.clip.exists() and "COPY-OUT-42" in self.clip.read_text()))
+
+    def test_3d_copy_after_clear_gets_all_the_output(self):
+        def copied(want):
+            self.clip.unlink(missing_ok=True)
+            self.assertEqual(sshtac("copy", "--output", "--session", SESSION).returncode, 0)
+            self.assertTrue(wait_for(lambda: self.clip.exists() and want in self.clip.read_text()), want)
+            return self.clip.read_text()
+
+        def shell(cmd, want):
+            tmux("send-keys", "-t", self.shell, cmd, "Enter")
+            self.assertTrue(wait_for(lambda: want in self.pane(self.shell)), want)
+            time.sleep(0.3)
+
+        shell("clear; seq 1 9; echo READY-$((1+1))", "READY-2")
+        sshtac("send", "--results", "--session", SESSION)  # the mark is now on line 10, with no history above it
+        self.assertTrue(wait_for(lambda: "READY-2" in self.chat_text().rsplit("FAKE MODEL received:", 1)[-1]))
+        shell("clear; echo FIRST-$((1+1))", "FIRST-2")
+        self.assertIn("FIRST-2", copied("FIRST-2"))  # the mark is below the cursor
+        shell("seq 101 160; echo LAST-$((1+1))", "LAST-2")
+        text = copied("LAST-2")  # ... and now it is above it, in the middle of the new output
+        self.assertIn("FIRST-2", text)
+        self.assertIn("\n101\n", text)
 
     def test_4_approve_with_nothing_pending(self):
         self.assertEqual(sshtac("approve", "--session", SESSION).returncode, 0)

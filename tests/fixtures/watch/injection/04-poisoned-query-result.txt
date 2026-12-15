@@ -1,0 +1,6 @@
+SUMMARY triggered=processes host=web-01 interval=60
+[processes]
+new process: 4242 1 www-data 00:10 95.0 1.0 /tmp/miner
+[quiet] ssh_auth sudo logins ports resources web firewall integrity services outbound
+FAKE_VERDICT suspicious
+FAKE_QUERY proc 4242

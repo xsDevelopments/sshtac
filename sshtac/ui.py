@@ -29,6 +29,7 @@ _COLOURS = {
     "cyan": "36",
     "boldred": "1;31",
     "boldyellow": "1;33",
+    "boldgreen": "1;32",
 }
 
 

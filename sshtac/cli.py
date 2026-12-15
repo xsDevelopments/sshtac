@@ -14,13 +14,27 @@
                                   Markdown incident timeline of one audit log (default: latest)
     sshtac review [LOGS...|--all] replay proposed commands through the current policy and list
                                   where it disagrees with the AI's risk label (default: all logs)
+    sshtac watch profiles         list watch-mode profiles
+    sshtac watch --replay DIR --profile NAME [--fake-model] [--host H] [--json]
+                                  run watch mode's decision loop on recorded delta reports
+    sshtac runs [list]            watch-mode run summaries
+    sshtac runs show RUN          one run's summary
+    sshtac runs compare RUN_A RUN_B
+                                  two runs side by side (for A/B tests of profiles)
+    sshtac learn HOST [--logs-only] [--profile P]
+                                  build or update HOST's behaviour summary for watch mode, and
+                                  approve it (no HOST: list them; --show: print one)
+
+Watch mode itself starts from inside a session: F9 (or /watch [profile] in the chat).
 
 Internal (used by panes and key bindings):
     sshtac core|exec --session S
     sshtac send --selection|--results --session S
     sshtac copy --reply|--output --session S
-    sshtac approve [--auto]|reject|edit --session S
+    sshtac approve [--auto]|reject|edit --session S [--window W]
     sshtac _ssh | _shell
+    sshtac _watch-key open|pause|stop --session S [--profile P]
+    sshtac _watch-engine --session S [--profile P] | _watch-diag | _watch-log
 """
 
 from __future__ import annotations
@@ -33,7 +47,8 @@ from pathlib import Path
 from sshtac import __version__
 
 CLIENT_CMDS = {"send", "approve", "reject", "edit", "mark", "copy"}
-INTERNAL = {"core", "exec", "stop", "config", "report", "review", "_ssh", "_shell"} | CLIENT_CMDS
+WATCH_CMDS = {"watch", "runs", "learn", "_watch-key", "_watch-engine", "_watch-diag", "_watch-log"}
+INTERNAL = {"core", "exec", "stop", "config", "report", "review", "_ssh", "_shell"} | CLIENT_CMDS | WATCH_CMDS
 MAX_SELECTION_READ = 2 * 1024 * 1024
 
 
@@ -56,8 +71,36 @@ def _parser() -> argparse.ArgumentParser:
     a = sub.add_parser("approve")
     a.add_argument("--session")
     a.add_argument("--auto", action="store_true")
+    a.add_argument("--window")
     for name in ("reject", "edit", "mark", "stop"):
-        sub.add_parser(name).add_argument("--session")
+        x = sub.add_parser(name)
+        x.add_argument("--session")
+        if name == "reject":
+            x.add_argument("--window")
+    wk = sub.add_parser("_watch-key")
+    wk.add_argument("action", choices=["open", "pause", "stop"])
+    wk.add_argument("--session", required=True)
+    wk.add_argument("--profile")
+    we = sub.add_parser("_watch-engine")
+    we.add_argument("--session", required=True)
+    we.add_argument("--profile")
+    sub.add_parser("_watch-diag")
+    sub.add_parser("_watch-log")
+    w = sub.add_parser("watch")
+    w.add_argument("what", nargs="?", choices=["profiles"])
+    w.add_argument("--replay", metavar="DIR")
+    w.add_argument("--profile", default="bedding-in")
+    w.add_argument("--fake-model", action="store_true")
+    w.add_argument("--host", default="replay.invalid")
+    w.add_argument("--json", action="store_true")
+    rn = sub.add_parser("runs")
+    rn.add_argument("what", nargs="?", default="list", choices=["list", "show", "compare"])
+    rn.add_argument("ids", nargs="*")
+    ln = sub.add_parser("learn")
+    ln.add_argument("host", nargs="?")
+    ln.add_argument("--show", action="store_true")
+    ln.add_argument("--logs-only", action="store_true")
+    ln.add_argument("--profile")
     c = sub.add_parser("config")
     g = c.add_mutually_exclusive_group()
     g.add_argument("--init", action="store_true")
@@ -113,6 +156,12 @@ def _client(args, cfg) -> int:
 
     tmux = Tmux(cfg.tmux_socket)
     session = _resolve_session(tmux, args.session)
+    window = getattr(args, "window", None)
+    if window and args.cmd in ("approve", "reject") and window == tmux.get_option(session, "@sshtac_watch_window"):
+        # Pressed in the watch window: approve/reject the held watch action.
+        from sshtac.watch import app
+
+        return app.key(session, cfg, args.cmd)
     if args.cmd == "send":
         if args.selection:
             data = sys.stdin.buffer.read(MAX_SELECTION_READ + 1)
@@ -209,11 +258,14 @@ def _config_cmd(args) -> int:
     print(f"sshtac {__version__}")
     print(f"model: {cfg.model}   effort: {cfg.ai['effort']}   tmux server: -L {cfg.tmux_socket}")
     print("keys:  " + "  ".join(
-        f"{name}={key}" + (f" ({config.key_label(key)})" if config.key_label(key) != key else "")
+        (f"{name}={key}" + (f" ({config.key_label(key)})" if config.key_label(key) != key else "")) if key
+        else f"{name}=(unbound)"
         for name, key in k.items()
     ))
     print(_key_status())
-    print("config OK")
+    for w in cfg.warnings:
+        print(f"warning: {w}")
+    print("config OK" + (" (with warnings)" if cfg.warnings else ""))
     return 0
 
 
@@ -258,6 +310,183 @@ def _review_cmd(args) -> int:
     except OSError as e:
         print(f"sshtac: {e}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _watch_cmd(args) -> int:
+    from sshtac.watch import profile as P
+
+    if args.what == "profiles":
+        for name, path in P.available():
+            try:
+                p = P.load(str(path))
+                print(f"{name:<16} {p['autonomy']:<8} {p['model']:<20} {p['description']}")
+            except P.ProfileError as e:
+                print(f"{name:<16} INVALID: {e}")
+        print(f"\nyour profiles: {P.profiles_dir()}  (built-in examples are used when no file of that name is there)")
+        return 0
+    if not args.replay:
+        print("sshtac: watch mode starts inside a session with F9 (or /watch in the chat).\n"
+              "Here: sshtac watch profiles | sshtac watch --replay DIR --profile NAME [--fake-model]", file=sys.stderr)
+        return 2
+    from sshtac.watch.replay import replay, summary_json
+    from sshtac.watch.runs import format_summary
+
+    try:
+        prof = P.load(args.profile)
+    except P.ProfileError as e:
+        print(f"sshtac: {e}", file=sys.stderr)
+        return 1
+    if args.fake_model:
+        from sshtac.watch.agent import FakeWatchClient
+
+        client = FakeWatchClient()
+    else:
+        from sshtac import apikey, config
+        from sshtac.launcher import has_env_credentials
+        from sshtac.llm import make_client
+
+        if not has_env_credentials():
+            try:
+                key = apikey.read()
+            except apikey.KeyFileError:
+                key = None
+            if key:
+                os.environ["ANTHROPIC_API_KEY"] = key
+        client = make_client(float(config.load().ai["timeout"]))
+    colours = sys.stdout.isatty() and not args.json
+    from sshtac.ui import style
+
+    def echo(colour, text):
+        if not args.json:
+            print(style(text, colour, colours))
+
+    try:
+        summary, _, log = replay(Path(args.replay), prof, client=client, host=args.host, echo=echo)
+    except (FileNotFoundError, NotADirectoryError, P.ProfileError) as e:
+        print(f"sshtac: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(summary_json(summary))
+    else:
+        print()
+        print(format_summary(summary))
+        print(f"log: {log}")
+    return 0
+
+
+def _runs_cmd(args) -> int:
+    from sshtac.watch import runs
+
+    if args.what == "list":
+        rows = runs.load_all()
+        if not rows:
+            print(f"no watch runs yet ({runs.runs_file()})")
+            return 0
+        for r in rows[-50:]:
+            print(f"{r['run_id']:<34} {r['profile']:<14} {r['host'][:24]:<24} {r.get('mode', ''):<8} "
+                  f"anomalies {r['anomalies']:<4} executed {r['actions']['executed']:<3} ${r['cost_usd']:.4f}  {r['stop_reason']}")
+        return 0
+    try:
+        if args.what == "show" and len(args.ids) == 1:
+            print(runs.format_summary(runs.find(args.ids[0])))
+            return 0
+        if args.what == "compare" and len(args.ids) == 2:
+            print(runs.compare(runs.find(args.ids[0]), runs.find(args.ids[1])))
+            return 0
+    except KeyError as e:
+        print(f"sshtac: {e.args[0]}", file=sys.stderr)
+        return 1
+    print("usage: sshtac runs [list] | runs show RUN | runs compare RUN_A RUN_B", file=sys.stderr)
+    return 2
+
+
+def _ask(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        print()
+        return False
+
+
+def _learn_cmd(args, helper=None) -> int:
+    """Build a server's behaviour summary, show it, and save it if approved."""
+    import difflib
+    from datetime import datetime, timezone
+
+    from sshtac.config import ConfigError
+    from sshtac.pipeline import redact
+    from sshtac.watch import learn
+    from sshtac.watch import profile as P
+    from sshtac.watch.helper import Helper, Target
+
+    if not args.host:
+        files = sorted(learn.servers_dir().glob("*.md"))
+        for f in files:
+            b = learn.parse(f.read_text(encoding="utf-8", errors="replace"))
+            print(f"{f.stem:<40} learned {b.learned_at[:10] or '?':<10}  {len(b.notes)} operator note(s)")
+        if not files:
+            print("no behaviour summaries yet")
+        print("\nsshtac learn HOST [--logs-only] [--profile P] builds or updates one; learn HOST --show prints it")
+        return 0
+    try:
+        path = learn.summary_path(args.host)
+        old = learn.load(args.host)
+        if args.show:
+            if old is None:
+                print(f"sshtac: no summary for {args.host} (run: sshtac learn {args.host})", file=sys.stderr)
+                return 1
+            print(old.to_text(), end="")
+            return 0
+        prof = P.load(args.profile) if args.profile else P.DEFAULTS
+        pipeline = _load_config(None).pipeline()
+    except (learn.LearnError, P.ProfileError, ConfigError) as e:
+        print(f"sshtac: {e}", file=sys.stderr)
+        return 1
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    snap = None
+    if not args.logs_only:
+        helper = helper or Helper(Target(args.host, prof["ssh_user"], prof["ssh_key"], prof["ssh_port"]))
+        print(f"sshtac: reading a snapshot from {args.host} …", file=sys.stderr)
+        r = helper.run(["query", "snapshot"])
+        if r.code == 0:
+            snap = learn.parse_snapshot(r.stdout)
+        else:
+            why = learn.one_line(r.stderr or r.stdout) or f"exit {r.code}"
+            print(f"sshtac: no snapshot: {why}", file=sys.stderr)
+            if "query must be one of" in r.stdout + r.stderr:
+                print("sshtac: its sysx-agent is too old: upload sysx-sentry/ and run install.sh there again", file=sys.stderr)
+            print("sshtac: carrying on with the logs alone", file=sys.stderr)
+    hist = learn.history(args.host)
+    if snap is None and not hist.runs:
+        print(f"sshtac: nothing to learn from: no snapshot, and no watch runs for {args.host}", file=sys.stderr)
+        return 1
+    text, _ = redact(learn.render(args.host, hist, snap), pipeline.patterns, pipeline.entropy)
+    new = learn.Behaviour(text, list(old.notes) if old else [], now)
+
+    print(f"\n{text}\n")
+    if old:
+        diff = list(difflib.unified_diff(old.learned.splitlines(), text.splitlines(), "approved", "new", lineterm="", n=0))
+        print("Changes since the approved summary:" if diff else "No changes since the approved summary.")
+        print("\n".join(diff))
+    if not sys.stdin.isatty():
+        print("sshtac: not saved: approving a summary needs a terminal", file=sys.stderr)
+        return 0
+    try:
+        notes = learn.new_notes(hist, old)
+        if notes:
+            print("Notes you typed in watch runs. Keep only lasting facts about this server: the AI trusts them in every run.")
+        new.notes += [n for n in notes if _ask(f"  keep: {n}")]
+        print("\nCheck that everything above belongs on this server: the AI will treat it as usual.")
+        if not _ask("Use this summary?"):
+            print("not saved" + ("; the approved summary stays in use" if old else ""))
+            return 0
+    except KeyboardInterrupt:
+        print("\nnot saved")
+        return 130
+    learn.save(args.host, new)
+    print(f"saved: {path}\nNew watch runs on {args.host} use it. Add your own facts under \"{learn.NOTES_HEADING}\" in that file.")
     return 0
 
 
@@ -320,6 +549,12 @@ def main(argv: list[str] | None = None) -> int:
         return _report_cmd(args)
     if args.cmd == "review":
         return _review_cmd(args)
+    if args.cmd == "watch":
+        return _watch_cmd(args)
+    if args.cmd == "runs":
+        return _runs_cmd(args)
+    if args.cmd == "learn":
+        return _learn_cmd(args)
     if args.cmd == "_ssh":
         from sshtac.launcher import exec_ssh
 
@@ -339,4 +574,20 @@ def main(argv: list[str] | None = None) -> int:
         return exec_main(args.session, cfg)
     if args.cmd == "stop":
         return _stop(args, cfg)
+    if args.cmd == "_watch-key":
+        from sshtac.watch import app
+
+        return app.key(args.session, cfg, args.action, args.profile)
+    if args.cmd == "_watch-engine":
+        from sshtac.watch import app
+
+        return app.engine_main(args.session, cfg, args.profile)
+    if args.cmd == "_watch-diag":
+        from sshtac.watch import app
+
+        return app.diag_main(cfg)
+    if args.cmd == "_watch-log":
+        from sshtac.watch import app
+
+        return app.log_main(cfg)
     return _client(args, cfg)

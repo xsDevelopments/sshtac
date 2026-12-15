@@ -34,10 +34,11 @@ dependencies = ["anthropic>=1.15"]
 sshtac = "sshtac.cli:main"
 
 [tool.setuptools]
-packages = ["sshtac"]
+packages = ["sshtac", "sshtac.watch"]
 
 [tool.setuptools.dynamic]
 version = { attr = "sshtac.__version__" }
 
 [tool.setuptools.package-data]
-sshtac = ["config.example.toml"]
+sshtac = ["config.example.toml", "prompts/*.md"]
+"sshtac.watch" = ["profiles/*.toml"]

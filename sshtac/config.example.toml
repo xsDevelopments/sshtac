@@ -63,7 +63,7 @@ max_chars = 20000
 # "When a function key doesn't work".
 # The defaults stay clear of sshTIK (F1 F2 F4 F5 F6) and of GNOME Terminal and
 # xfce4-terminal (F1 help, F10 menu, F11 full screen).
-send_selection = "F9"   # in a mouse/copy-mode selection: send it to the AI
+send_selection = "S-F7" # in a mouse/copy-mode selection: send it to the AI (F9 before 0.4.0)
 send_results = "F7"     # send new shell output since the last command
 approve = "F8"
 reject = "F12"
@@ -73,6 +73,13 @@ copy_reply = "S-F4"     # copy the AI's last reply to the clipboard
 copy_output = "S-F5"    # copy shell output since your last command (not sent to the AI)
 paste = "S-F6"          # paste the last copy into the pane you clicked
 approve_auto = "S-F8"   # approve, then let the AI continue on its own (see [auto])
+# Watch mode (see the README). In the watch window, approve/reject act on the
+# held watch action. send_selection may share a key with these: it only works
+# in a selection. If you bind one of these keys to another action yourself,
+# yours wins and the watch key stays unbound (sshtac tells you at start).
+watch = "F9"            # open the watch-mode launcher, or switch to/from its window
+watch_pause = "S-F9"    # pause / resume watch mode
+watch_stop = "C-F9"     # stop watch mode and show the run summary
 
 [auto]
 # approve_auto runs up to this many commands in a row, the one you approve

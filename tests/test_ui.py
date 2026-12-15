@@ -1,32 +1,52 @@
 import io
 import os
 import pty
+import termios
 import threading
+import time
 import unittest
 
 from sshtac.ui import read_secret
 
 
+def type_when_raw(master: int, slave: int, typed: bytes) -> None:
+    """Type only once read_secret has turned line mode off. Keys typed before
+    that are line-mode input, and macOS can keep them out of the raw read
+    (a Ctrl+D or an unfinished line then never arrives), so read_secret waits forever."""
+    deadline = time.monotonic() + 5
+    while termios.tcgetattr(slave)[3] & termios.ICANON:
+        if time.monotonic() > deadline:
+            raise AssertionError("read_secret never left line mode")
+        time.sleep(0.01)
+    os.write(master, typed)
+
+
 class TestReadSecret(unittest.TestCase):
-    def read(self, typed: bytes):
-        """read_secret on a real terminal, with `typed` as the keystrokes."""
+    def start(self, typed: bytes, prompt: str = "PORT: "):
+        """read_secret on a real terminal, with `typed` as the keystrokes.
+        Returns (result, out, slave) once it has returned."""
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
+        before = termios.tcgetattr(slave)
         out = io.StringIO()
-        result: dict = {}
+        result: dict = {"before": before}
 
         def run():
             try:
-                result["value"] = read_secret("PORT: ", fd=slave, out=out)
+                result["value"] = read_secret(prompt, fd=slave, out=out)
             except BaseException as e:  # noqa: BLE001  (the test checks which)
                 result["error"] = e
 
-        t = threading.Thread(target=run)
+        t = threading.Thread(target=run, daemon=True)  # a hang must not block exit
         t.start()
-        os.write(master, typed)
+        type_when_raw(master, slave, typed)
         t.join(5)
         self.assertFalse(t.is_alive(), "read_secret never returned")
+        return result, out, slave
+
+    def read(self, typed: bytes):
+        result, out, _ = self.start(typed)
         return result, out.getvalue()
 
     def test_shows_a_star_per_character_never_the_text(self):
@@ -48,15 +68,15 @@ class TestReadSecret(unittest.TestCase):
         self.assertIsInstance(result["error"], EOFError)
 
     def test_echo_is_restored(self):
-        import termios
-
-        master, slave = pty.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
-        before = termios.tcgetattr(slave)
-        os.write(master, b"x\r")
-        read_secret("", fd=slave, out=io.StringIO())
-        self.assertEqual(termios.tcgetattr(slave), before)
+        result, _, slave = self.start(b"x\r", prompt="")
+        self.assertEqual(result.get("value"), "x")
+        after, before = termios.tcgetattr(slave), result["before"]
+        # PENDIN ("retype pending input") is a state bit the macOS kernel
+        # sets itself when line mode comes back on; it isn't a setting.
+        pendin = getattr(termios, "PENDIN", 0)
+        after[3] &= ~pendin
+        before[3] &= ~pendin
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":

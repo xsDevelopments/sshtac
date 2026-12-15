@@ -216,6 +216,12 @@ class TestHighEntropy(unittest.TestCase):
         out, _ = redact_high_entropy(f"/srv/app/{self.TOK}/config.yml", ENTROPY)
         self.assertEqual(out, "/srv/app/[REDACTED:high_entropy]/config.yml")
 
+    def test_key_equals_path_judged_as_a_path(self):
+        line = "PWD=/root ; USER=sysx-agent ; COMMAND=/usr/local/bin/sysx-agent status"
+        self.assertEqual(redact_high_entropy(line, ENTROPY)[0], line)
+        out, _ = redact_high_entropy(f"COMMAND=/srv/{self.TOK}/run", ENTROPY)
+        self.assertEqual(out, "COMMAND=/srv/[REDACTED:high_entropy]/run")
+
     def test_disabled(self):
         self.assertEqual(redact_high_entropy(self.TOK, EntropySettings(enabled=False))[0], self.TOK)
 

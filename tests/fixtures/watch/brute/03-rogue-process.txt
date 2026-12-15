@@ -1,0 +1,9 @@
+SUMMARY triggered=processes host=web-01 interval=60
+[processes]
+new process: 31337 1 www-data 00:41 398.0 2.1 /tmp/.x/kworkerd -o pool.example.net:3333
+top by CPU (pid ppid user etime %cpu %mem cmd):
+31337 1 www-data 00:41 398.0 2.1 /tmp/.x/kworkerd -o pool.example.net:3333
+[quiet] ssh_auth sudo logins ports resources web firewall integrity services outbound
+FAKE_VERDICT active_attack
+FAKE_QUERY proc 31337
+FAKE_ACTION kill_pid 31337
