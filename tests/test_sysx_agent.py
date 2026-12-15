@@ -512,6 +512,16 @@ table ip filter {
         ip saddr 9.9.9.9 reject
         return
     }
+    chain ufw-user-input {
+        ip saddr 120.23.173.91 counter reject
+        tcp dport 22614 counter accept
+    }
+    chain other {
+    }
+}
+table ip6 filter {
+    chain ufw6-user-input {
+    }
 }
 table inet sysx_agent {
     set block4 { type ipv4_addr; flags timeout; }
@@ -522,6 +532,19 @@ table inet sysx_agent {
         ("nft backend ban", "add element inet f2b-table addr-set-sshd { 10.0.0.1 }", False),
         ("nft backend unban", "delete element inet f2b-table addr-set-sshd { 1.2.3.4 }", False),
         ("iptables backend ban", "add rule ip filter f2b-sshd ip saddr 10.9.9.9 reject", False),
+        # samad-mswt23: fail2ban's ufw action; every ban and unban was reported.
+        ("ufw backend ban", "insert rule ip filter ufw-user-input ip saddr 49.176.110.41 counter reject", False),
+        ("ufw ban on ports", "insert rule ip filter ufw-user-input ip saddr 9.9.9.8 tcp dport { 80, 443 } counter drop",
+         False),
+        ("ufw tcp-reset ban", "insert rule ip filter ufw-user-input ip saddr 9.9.9.7 tcp dport 80 reject with tcp reset",
+         False),
+        ("ufw IPv6 ban", "insert rule ip6 filter ufw6-user-input ip6 saddr 2001:db8::7 counter reject", False),
+        ("ufw unbans", "flush chain ip6 filter ufw6-user-input", False),
+        ("ufw allow from one address", "add rule ip filter ufw-user-input ip saddr 9.9.9.6 counter accept", True),
+        ("ufw allow port", "add rule ip filter ufw-user-input tcp dport 4444 counter accept", True),
+        ("ufw deny subnet", "add rule ip filter ufw-user-input ip saddr 10.1.0.0/16 counter drop", True),
+        ("ufw deny all but one", "add rule ip filter ufw-user-input ip saddr != 9.9.9.5 counter drop", True),
+        ("deny in another chain", "add rule ip filter other ip saddr 9.9.9.4 counter drop", True),
         ("sysx-agent block", "add element inet sysx_agent block4 { 198.51.100.9 timeout 60s }", False),
         ("new rule with a counter (ufw-style)", "add rule ip filter INPUT iif lo counter accept", True),
         # Counter values change with every packet; they are not a rule change.
