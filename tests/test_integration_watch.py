@@ -164,7 +164,7 @@ class TestWatchEndToEnd(unittest.TestCase):
         self.assertTrue(wait_for(lambda: len(tmux("list-panes", "-t", win, "-F", "#{pane_id}").split()) == 3), pane_text(ctl))
         self.assertTrue(wait_for(lambda: "action block_ip 198.51.100.9 600" in self.calls(), 15), self.calls())
         self.assertTrue(wait_for(lambda: "1 WAITING" in self.opt("@sshtac_watch_status")), self.audit_text())
-        self.assertEqual(self.opt("@sshtac_watch_alert"), "1")
+        self.assertTrue(wait_for(lambda: self.opt("@sshtac_watch_alert") == "1"))
         self.assertNotIn("action kill_pid 4242", self.calls())
         self.assertIn("diagnostic --interval 10", " ".join(self.calls()))
 
