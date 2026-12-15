@@ -186,6 +186,14 @@ for f in agent.conf never-block.conf thresholds.conf redaction.conf; do
     fi
 done
 
+# An agent.conf from before per-site logs: extend web_logs, unless it was edited.
+OLD_WEB="/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log"
+NEW_WEB=$(sed -n 's/^web_logs *= *//p' "$HERE/etc/agent.conf")
+if grep -qxF "web_logs = $OLD_WEB" "$CONF/agent.conf"; then
+    sed -i "s|^web_logs = .*|web_logs = $NEW_WEB|" "$CONF/agent.conf"
+    say "web_logs now includes per-site logs: $NEW_WEB"
+fi
+
 if [ -n "$MGMT" ]; then
     for n in $MGMT; do
         python3 -c 'import ipaddress,sys; ipaddress.ip_network(sys.argv[1], strict=False)' "$n" 2>/dev/null \

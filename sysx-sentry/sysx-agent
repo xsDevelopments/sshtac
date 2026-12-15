@@ -27,6 +27,7 @@ Standard library only (Python 3.9+), so it runs on a stock server.
 
 from __future__ import annotations
 
+import glob
 import ipaddress
 import json
 import math
@@ -75,13 +76,14 @@ DEFAULT_AGENT_CONF = {
     # The management path: the sshtac host and the VPN range. isolate_host keeps
     # SSH open to these; block_ip refuses them as if they were on the never-block list.
     "management": "",
-    "web_logs": "/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log",
+    "web_logs": "/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log"
+                " /var/www/html/*/logs/*access.log /var/www/html/*/logs/*access_log",
 }
 
 THRESHOLD_KEYS = (
     "SSH_FAIL_PER_IP", "SSH_ACCEPT_NEW_IP", "SUDO_FAIL", "SUDO_NEW_USER", "NEW_LISTEN_PORTS",
     "PROC_CPU_PCT", "LOAD_PER_CPU", "MEM_AVAIL_MB_MIN", "DISK_PCT", "WEB_REQS_PER_IP",
-    "WEB_5XX", "WEB_ODD_PATHS", "OUTBOUND_NEW_DESTS", "FAILED_UNITS", "REPORT_MAX_CHARS",
+    "WEB_5XX", "WEB_ODD_PATHS", "WEB_SQLI", "OUTBOUND_NEW_DESTS", "FAILED_UNITS", "REPORT_MAX_CHARS",
 )
 
 
@@ -103,6 +105,13 @@ def read_kv(path: str, defaults: dict[str, str] | None = None) -> dict[str, str]
 
 def agent_conf() -> dict[str, str]:
     return read_kv(os.path.join(CONF_DIR, "agent.conf"), DEFAULT_AGENT_CONF)
+
+
+def web_log_files(patterns: str) -> list[str]:
+    """The access logs to read: `web_logs` may hold wildcards. Regular files only,
+    as a site's user may be able to write its log folder (a FIFO would hang us)."""
+    found = [p for pattern in patterns.split() for p in sorted(glob.glob(pattern))]
+    return [p for p in dict.fromkeys(found) if os.path.isfile(p) and re.fullmatch(r"[A-Za-z0-9_./:@+-]+", p)][:100]
 
 
 def conf_int(conf: dict[str, str], key: str) -> int:
@@ -839,13 +848,16 @@ def do_query(req: dict[str, object], conf: dict[str, str]) -> str:
         jr = run([tool("journalctl"), "--no-pager", "-o", "short-iso", "--since", f"-{minutes}min"], timeout=30)
         out.append(f"[journal, last {minutes} min]")
         out += [ln for ln in jr.stdout.splitlines() if needle.search(ln)][-max_lines // 2:]
-        for path in conf["web_logs"].split():
+        for path in web_log_files(conf["web_logs"]):
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    tail = f.readlines()[-20000:]
+                with open(path, "rb") as f:
+                    f.seek(max(0, os.fstat(f.fileno()).st_size - 5_000_000))
+                    tail = f.read(5_000_000).decode("utf-8", "replace").split("\n")[-20000:]
             except OSError:
                 continue
-            hits = [ln.rstrip("\n") for ln in tail if needle.search(ln)]
+            hits = [ln for ln in tail if needle.search(ln)]
+            if not hits and path not in conf["web_logs"].split():
+                continue  # one of many per-site logs
             out.append(f"[{path}: {len(hits)} recent lines]")
             out += hits[-40:]
         out.append("[connections]")

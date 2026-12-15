@@ -487,6 +487,88 @@ class TestDiagnosticNewUnits(unittest.TestCase):
 
 
 @unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
+class TestDiagnosticWeb(unittest.TestCase):
+    """samad-mswt23: an SQL injection scan from rotating addresses went unseen: the sites
+    log to their own folders, and the patterns missed EXTRACTVALUE and UNION SELECT."""
+
+    # Seen live (addresses changed).
+    ATTACKS = [
+        "/tyre/michelin/XZT/8.5R17.5/%29%2F%2A%2A%2FAnD%2F%2A%2A%2F%28366124050%3D366124050AND%2F%2A%2A%2F"
+        "extrAcTVALUe%289152%2CCOnCAt%280x7e%2C%28%28sElECT%2F%2A%2A%2F%28Elt%289152%3D9152%2C1%29%29%29%29%2C0X7e%29%29",
+        "/tyre/HANKOOK/ION/255-40R20/1033165%27%20UNION%20ALL%20SELECT%20%27jquipmprxv%27--%20oarcxb",
+        "/tyre/HANKOOK/ION/255-40R20/%29%20AND%20%28196754163%3D196754163%20UNION%20ALL%20SELECT%20%27jq%27--%20oarcxb",
+        # and other usual forms
+        "/p?id=1+union+select+1,2", "/p?id=1/**/uNion/**/all/**/sElect(1)", "/p?id=1%2527%2520or%25201%253D1",
+        "/p?id=sleep(5)", "/p?id=1;waitfor%20delay%20'0:0:5'", "/p?q=information_schema.tables",
+        "/p?id=1' or 1=1", '/p?id=1 union select 1 from \\"x\\"',
+    ]
+    ORDINARY = [
+        "/tyre/michelin/XZT/8.5R17.5/", "/search?q=credit+union+and+select+tyres", "/search?q=tom%27s+tyres+and+2+rims",
+        "/p?sleep=8&size=255%2F40R20", "/api?filter=(width=255)and(rim=20)", "/blog/how-to-select-a-union-rep",
+    ]
+
+    def sh(self, *args, env=None):
+        import subprocess
+
+        p = subprocess.run(["bash", str(SERVER / "sysx-agent-diagnostic.sh"), *args], capture_output=True, text=True,
+                           timeout=30, env=env)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return p.stdout
+
+    def findings(self, *requests, limits=("600", "100", "30", "1")):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d, "log")
+            log.write_text("".join(f'{ip} - - [15/Dec/2026:20:55:17 +1100] "GET {path} HTTP/1.1" {status} 844 "-" "UA"\n'
+                                   for ip, path, status in requests))
+            return self.sh("--web-findings", str(log), "site.log", *limits)
+
+    def test_answered_injection_is_reported(self):
+        for path in self.ATTACKS:
+            for status in (200, 500):
+                with self.subTest(path, status=status):
+                    out = self.findings(("192.0.2.7", path, status))
+                    self.assertIn(f"1 SQL injection requests answered ( {status} ) from 192.0.2.7", out)
+                    path = path.replace('\\"', "")[:200]
+                    self.assertEqual(out.count(f"    192.0.2.7 {status} {path}\n"), 1, out)
+                    self.assertEqual(out.count(path), 1, out)
+
+    def test_refused_injection_is_quiet(self):
+        self.assertEqual(self.findings(*[("192.0.2.7", p, s) for p in self.ATTACKS for s in (403, 404)]), "")
+        # ... unless it is a flood, like other probes; then it says none got through.
+        self.assertIn("not refused: 0\n", self.findings(*[("192.0.2.7", self.ATTACKS[0], 403)] * 30))
+
+    def test_ordinary_requests_are_quiet(self):
+        for path in self.ORDINARY:
+            with self.subTest(path):
+                self.assertEqual(self.findings(("192.0.2.7", path, 200)), "")
+
+    def test_mixed_addresses_and_statuses(self):
+        a = self.ATTACKS[1]
+        out = self.findings(("192.0.2.7", a, 403), ("192.0.2.7", a, 200), ("192.0.2.7", a, 500),
+                            ("198.51.100.9", a, 200), ("203.0.113.5", "/", 200), ("203.0.113.6", a, 403))
+        self.assertIn("SQL injection attempts: 5 , not refused: 3", out)
+        self.assertIn("2 SQL injection requests answered ( 200 500 ) from 192.0.2.7", out)
+        self.assertIn("1 SQL injection requests answered ( 200 ) from 198.51.100.9", out)
+        self.assertNotIn("from 203.0.113", out)
+
+    def test_threshold_zero_turns_it_off(self):
+        self.assertEqual(self.findings(("192.0.2.7", self.ATTACKS[0], 200), limits=("600", "100", "30", "0")), "")
+
+    def test_per_site_logs_are_found_the_same_way_by_both_programs(self):
+        agent = load_agent()
+        with tempfile.TemporaryDirectory() as d:
+            for p in ("a/logs/a.com-access.log", "b/logs/b-httpd-access.log", "b/logs/error.log", "b/logs/x y-access.log"):
+                Path(d, p).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, p).write_text("x\n")
+            os.mkfifo(Path(d, "a/logs/fifo-access.log"))  # reading it would hang the loop
+            Path(d, "a/logs/dir-access.log").mkdir()
+            patterns = f"{d}/missing.log {d}/*/logs/*access.log {d}/a/logs/a.com-access.log"
+            want = [f"{d}/a/logs/a.com-access.log", f"{d}/b/logs/b-httpd-access.log"]
+            self.assertEqual(self.sh("--web-log-files", patterns).split("\n")[:-1], want)
+            self.assertEqual(agent.web_log_files(patterns), want)
+
+
+@unittest.skipIf(SERVER is None, "sysx-sentry/ not found (set SSHTAC_SERVER_DIR)")
 class TestFirewallHashIgnoresBans(unittest.TestCase):
     """privread nfthash: fail2ban bans (either backend), sysx-agent blocks and
     packet counters don't change it; real rule changes do. Runs nft in a user + network

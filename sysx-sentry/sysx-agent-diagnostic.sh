@@ -53,9 +53,75 @@ suspicious_procs() {
 new_ports() {
     comm -13 "$1" "$2" | awk -F/ -v lo="$3" -v hi="$4" '!($1 ~ /^udp/ && $2 + 0 >= lo && $2 + 0 <= hi)'
 }
+# web_log_files "PATTERN...": the access logs to read, one per line. Patterns may
+# hold wildcards (per-site logs). Regular files only: a site's own user may be able
+# to write its log folder, and a FIFO there would hang the loop. At most 100.
+web_log_files() {
+    local f
+    for f in $1; do
+        [ -f "$f" ] && [[ "$f" =~ ^[A-Za-z0-9_./:@+-]+$ ]] && printf '%s\n' "$f"
+    done | awk '!seen[$0]++' | head -100
+}
+# web_findings FILE NAME REQS_PER_IP 5XX ODD_PATHS SQLI: what is worth reporting in
+# these new log lines (combined format), or nothing. SQL injection is matched on the
+# decoded request and counted per address when the server answered it (2xx or 5xx):
+# a 403 means it was refused, and fail2ban can deal with that.
+web_findings() {
+    awk -v ipl="$3" -v e5="$4" -v odd="$5" -v sql="$6" -v f="$2" '
+        function decoded(r) {
+            r = tolower(r)
+            gsub(/%25/, "%", r); gsub(/%2f/, "/", r); gsub(/%2a/, "*", r); gsub(/%28/, "(", r); gsub(/%29/, ")", r)
+            gsub(/%27/, "\047", r); gsub(/%3d/, "=", r); gsub(/%(20|09|0a|0b|0c|0d|a0)|\+/, " ", r)
+            gsub(/\/\*[^*]*\*\//, " ", r); gsub(/  +/, " ", r)
+            return r
+        }
+        {
+            line = $0; gsub(/\\"/, "", line)   # a quote inside the request
+            split(line, q, "\""); split(q[3], a, " ")
+            s = a[1]; n[$1]++; total++; st[s]++
+            if (s ~ /^5/) five++
+            r = path = q[2]; inj = 0; refused = 1
+            sub(/^[A-Z]+ /, "", path); sub(/ HTTP\/[0-9.]+$/, "", path)
+            if (r ~ /[%+(\/]/) {
+                r = decoded(r)
+                inj = r ~ /union (all |distinct )?\(*select|(extractvalue|updatexml|load_file) ?\(|(sleep|benchmark) ?\([0-9]|waitfor delay|information_schema|xp_cmdshell|into (out|dump)file|[\047)] ?(or|and) \(?[0-9]+ ?= ?[0-9]+/
+            }
+            if (inj) {
+                injected++
+                if (s ~ /^[25]/) {
+                    refused = 0
+                    if (!($1 in got)) ips[++k] = $1
+                    got[$1]++; answered++
+                    if (index(" " codes[$1] " ", " " s " ") == 0) codes[$1] = codes[$1] (codes[$1] == "" ? "" : " ") s
+                    if (++shown <= 5) seg = seg "    " $1 " " s " " substr(path, 1, 200) "\n"
+                }
+            }
+            if (inj || path ~ /\.\.\/|\/etc\/passwd|\.env|wp-login|xmlrpc|phpmyadmin|union.*select|<script|\/\.git|cgi-bin|\$\{jndi/) {
+                o++
+                if (refused && length(eg) < 400) eg = eg "    " $1 " " substr(path, 1, 200) "\n"
+            }
+        }
+        END {
+            hit = 0
+            for (ip in n) if (n[ip] >= ipl) { top = top sprintf("    %d requests from %s\n", n[ip], ip); hit = 1 }
+            if (five >= e5 && e5 > 0) hit = 1
+            if (o >= odd && odd > 0) hit = 1
+            inject = (sql > 0 && answered >= sql)
+            if (!hit && !inject) exit
+            printf "%s: %d requests, %d 5xx, %d probe-looking paths\n", f, total, five, o
+            printf "%s", top
+            if (injected) printf "  SQL injection attempts: %d , not refused: %d\n", injected, answered
+            if (inject) for (i = 1; i <= k && i <= 20; i++) printf "    %d SQL injection requests answered ( %s ) from %s\n", got[ips[i]], codes[ips[i]], ips[i]
+            if (k > 20 && inject) printf "    and %d more addresses\n", k - 20
+            printf "  status counts:"; for (s in st) printf " %s=%d", s, st[s]; printf "\n"
+            if (inject || o) printf "  examples:\n%s%s", (inject ? seg : ""), eg
+        }' "$1"
+}
 # Test hooks (no root, no loop):
 #   sysx-agent-diagnostic.sh --filter-procs LIMIT SELF NEW_PIDS PS_FILE
 #   sysx-agent-diagnostic.sh --new-ports BASELINE CURRENT LO HI
+#   sysx-agent-diagnostic.sh --web-log-files "PATTERN..."
+#   sysx-agent-diagnostic.sh --web-findings FILE NAME REQS_PER_IP 5XX ODD_PATHS SQLI
 if [ "${1:-}" = "--filter-procs" ]; then
     shift
     suspicious_procs "$@"
@@ -64,6 +130,16 @@ fi
 if [ "${1:-}" = "--new-ports" ]; then
     shift
     new_ports "$@"
+    exit
+fi
+if [ "${1:-}" = "--web-log-files" ]; then
+    shift
+    web_log_files "$@"
+    exit
+fi
+if [ "${1:-}" = "--web-findings" ]; then
+    shift
+    web_findings "$@"
     exit
 fi
 
@@ -91,6 +167,7 @@ declare -A T=(
     [WEB_REQS_PER_IP]=600     # requests from one IP in one interval
     [WEB_5XX]=100             # 5xx responses in one interval
     [WEB_ODD_PATHS]=30        # probe-looking paths in one interval
+    [WEB_SQLI]=1              # SQL injection requests the server answered (2xx, 5xx)
     [OUTBOUND_NEW_DESTS]=1    # new outbound destinations on unusual ports
     [FAILED_UNITS]=1          # newly failed systemd units
 )
@@ -264,32 +341,20 @@ check_resources() {
 }
 
 check_web() {
-    local f key size ino off
-    for f in $WEB_LOGS; do
+    local f key size ino pino off
+    while IFS= read -r f; do
         [ -r "$f" ] || continue
         key=$(printf '%s' "$f" | tr -c 'A-Za-z0-9' _)
-        read -r ino size < <(stat -c '%i %s' "$f" 2>/dev/null)
+        read -r ino size < <(stat -L -c '%i %s' "$f" 2>/dev/null)
         if [ -s "$PREV/web.$key" ]; then
             read -r pino off < "$PREV/web.$key"
+            [ "$pino $off" = "$ino $size" ] && continue   # nothing new
             { [ "$pino" != "$ino" ] || [ "$off" -gt "$size" ]; } && off=0   # rotated or truncated
             tail -c +"$((off + 1))" "$f" 2>/dev/null | head -c 50000000 > "$WORK/web"
-            awk -v ipl="${T[WEB_REQS_PER_IP]}" -v e5="${T[WEB_5XX]}" -v odd="${T[WEB_ODD_PATHS]}" -v f="$f" '
-                { n[$1]++; total++; s = $9; if (s ~ /^5/) five++; st[s]++
-                  if ($7 ~ /\.\.\/|\/etc\/passwd|\.env|wp-login|xmlrpc|phpmyadmin|union.*select|<script|\/\.git|cgi-bin|\$\{jndi/) { o++; if (length(eg) < 400) eg = eg "    " $1 " " $7 "\n" } }
-                END {
-                    hit = 0
-                    for (ip in n) if (n[ip] >= ipl) { top = top sprintf("    %d requests from %s\n", n[ip], ip); hit = 1 }
-                    if (five >= e5 && e5 > 0) hit = 1
-                    if (o >= odd && odd > 0) hit = 1
-                    if (!hit) exit
-                    printf "%s: %d requests, %d 5xx, %d probe-looking paths\n", f, total, five, o
-                    printf "%s", top
-                    printf "  status counts:"; for (s in st) printf " %s=%d", s, st[s]; printf "\n"
-                    if (o) printf "  examples:\n%s", eg
-                }' "$WORK/web" >> "$WORK/web.out"
+            web_findings "$WORK/web" "$f" "${T[WEB_REQS_PER_IP]}" "${T[WEB_5XX]}" "${T[WEB_ODD_PATHS]}" "${T[WEB_SQLI]}" >> "$WORK/web.out"
         fi
         echo "$ino $size" > "$PREV/web.$key"
-    done
+    done < <(web_log_files "$WEB_LOGS")
     [ -s "$WORK/web.out" ] && section web < "$WORK/web.out"
     rm -f "$WORK/web.out"
 }
@@ -368,6 +433,11 @@ check_outbound() {
 ALL_CHECKS=(ssh_auth sudo logins ports processes resources web firewall integrity services outbound)
 
 # ----------------------------------------------------------------- loop
+web_ok=0 web_no=""
+while IFS= read -r f; do
+    if [ -r "$f" ]; then web_ok=$((web_ok + 1)); else web_no="$web_no $f"; fi
+done < <(web_log_files "$WEB_LOGS")
+echo "@@INFO web check: reading $web_ok access logs${web_no:+; no permission to read:${web_no:0:500}}"
 while :; do
     : > "$WORK/report"
     : > "$WORK/triggered"

@@ -174,7 +174,7 @@ sudo -u sysx-agent /usr/local/bin/sysx-agent diagnostic --rebaseline
 | 4 | `ports` | A listening port that isn't in the baseline (with its process) |
 | 5 | `processes` | A new process with high CPU, running from `/tmp`, `/dev/shm`, `/var/tmp` or `./`, or with a known miner name |
 | 6 | `resources` | Load per CPU, available memory or disk use crosses its limit |
-| 7 | `web` | Requests from one IP, 5xx count or probe-looking paths cross their limits |
+| 7 | `web` | Requests from one IP, 5xx count or probe-looking paths cross their limits, or an SQL injection request wasn't refused (answered 2xx or 5xx). Reads every log in `web_logs` |
 | 8 | `firewall` | The ruleset changes outside sysx-agent's own tables |
 | 9 | `integrity` | passwd/shadow/group/sudoers/sshd_config/crontabs/systemd units/authorized_keys change, or a binary in `/usr/bin`/`/usr/sbin` changes |
 | 10 | `services` | A unit newly fails, or a new unit or timer appears (reported once) |
@@ -183,6 +183,11 @@ sudo -u sysx-agent /usr/local/bin/sysx-agent diagnostic --rebaseline
 Each report starts with `SUMMARY triggered=<checks> host=<name> interval=<s>`,
 has one section per triggered check, and ends with a `[quiet]` line naming the
 rest.
+
+`web_logs` in `agent.conf` takes wildcards. By default it covers the main nginx and
+Apache logs and `/var/www/html/*/logs/`. A run starts by saying how many logs it
+reads and which it has no permission to read. If sites sit behind a proxy such as
+Cloudflare, log the visitor's real address, or the proxy's is the one reported.
 
 ## Uninstall
 

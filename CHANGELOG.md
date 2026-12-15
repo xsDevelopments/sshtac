@@ -28,6 +28,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 - Autonomy levels `auto`, `propose` and `shadow`, with a per-action policy (`auto` or `approve`).
 - A circuit breaker (actions per hour, repeated invocations on the same anomaly) that drops the
   run to `propose` and pages. Also a spend ceiling, a duration limit and a heartbeat watchdog.
+- The web check reads per-site logs (`web_logs` takes wildcards) and reports SQL injection requests that the server answered instead of refusing (`WEB_SQLI`).
 - The firewall check ignores bans that fail2ban makes through ufw, as well as through its own chains and sets.
 - A repeated anomaly that the AI judged benign every time is skipped without tripping the breaker.
 - Any key in the diagnostic or log pane pauses the run. `/note` adds trusted context for the next
