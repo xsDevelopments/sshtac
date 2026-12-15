@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The web check finds per-site logs in `/var/log/apache2/`, `/var/log/nginx/` and `/var/log/httpd/` by itself, reads
+  Apache's `other_vhosts_access.log`, and skips PHP-FPM logs. `install.sh` updates `web_logs` unless you edited it.
+- It names log folders that `sysx-agent` can't open, which were missed without a word. `install.sh` prints the command
+  that gives access to each.
+
 ## 0.4.0: Watch mode
 
 Watch mode is a manually started, bounded autonomous mode. It monitors one server and can take a

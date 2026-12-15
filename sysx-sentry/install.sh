@@ -169,6 +169,22 @@ for g in systemd-journal adm; do
     getent group "$g" >/dev/null && usermod -a -G "$g" "$USER_NAME"
 done
 
+# Print how to let sysx-agent read the web logs in these folders (one per line on
+# stdin). Only printed: who may read a site's logs is the admin's decision. Files are
+# found with -type f, and no command is given for a folder reached through a symlink:
+# a site's user could point either at something private.
+web_access_help() {
+    local d
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        if [ "$(readlink -f -- "$d")" != "$d" ]; then
+            echo "    $d is a link to $(readlink -f -- "$d"): check it by hand"
+            continue
+        fi
+        echo "    setfacl -m u:$USER_NAME:rx,d:u:$USER_NAME:r $d && find $d -maxdepth 1 -type f -exec setfacl -m u:$USER_NAME:r {} +"
+    done
+}
+
 # ----------------------------------------------------------------- files
 say "installing programs"
 install -d -m 0755 "$LIB"
@@ -186,10 +202,11 @@ for f in agent.conf never-block.conf thresholds.conf redaction.conf; do
     fi
 done
 
-# An agent.conf from before per-site logs: extend web_logs, unless it was edited.
-OLD_WEB="/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log"
+# An agent.conf with an older default: extend web_logs, unless it was edited.
+V1_WEB="/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log"
+V2_WEB="$V1_WEB /var/www/html/*/logs/*access.log /var/www/html/*/logs/*access_log"
 NEW_WEB=$(sed -n 's/^web_logs *= *//p' "$HERE/etc/agent.conf")
-if grep -qxF "web_logs = $OLD_WEB" "$CONF/agent.conf"; then
+if grep -qxF -e "web_logs = $V1_WEB" -e "web_logs = $V2_WEB" "$CONF/agent.conf"; then
     sed -i "s|^web_logs = .*|web_logs = $NEW_WEB|" "$CONF/agent.conf"
     say "web_logs now includes per-site logs: $NEW_WEB"
 fi
@@ -329,6 +346,13 @@ say "$AK: $n agent key(s), each limited to sysx-agent${FROM:+ from $FROM}"
 # ----------------------------------------------------------------- done
 say "installed. Checks:"
 sudo -u "$USER_NAME" "$BIN" status || true
+LOCKED=$(sudo -u "$USER_NAME" bash "$LIB/sysx-agent-diagnostic.sh" --web-locked \
+    "$(sed -n 's/^web_logs *= *//p' "$CONF/agent.conf" | sed 's/#.*//')" 2>/dev/null || true)
+if [ -n "$LOCKED" ]; then
+    say "warning: $USER_NAME can't open these web log folders, so attacks on those sites go unseen."
+    echo "    For sites still in use, run (needs the acl package):"
+    web_access_help <<< "$LOCKED"
+fi
 [ -n "$MGMT" ] || echo "    warning: no management path set: isolate_host will be refused (--management \"...\")"
 echo
 echo "Agent key line for $STATE/.ssh/authorized_keys (if you didn't pass --pubkey):"
