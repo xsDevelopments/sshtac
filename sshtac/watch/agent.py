@@ -141,7 +141,7 @@ def parse_reply(text: str) -> dict[str, Any]:
 class Agent:
     def __init__(self, client: Any, model: str, *, effort: str = "low", thinking: str = "adaptive",
                  max_tokens: int = 2000, max_query_rounds: int = 3, objectives: str = "",
-                 fallbacks: bool = True):
+                 fallbacks: bool = True, background: str = "", server_notes: str = ""):
         self.client = client
         self.model = model
         self.effort = effort
@@ -150,6 +150,10 @@ class Agent:
         self.max_query_rounds = max_query_rounds
         self.prompt = load_prompt()
         self.objectives = objectives.strip()
+        # The approved summary from `sshtac learn`: its learned part is untrusted
+        # (it names processes and users), the operator's notes in it are trusted.
+        self.background = background.strip()
+        self.server_notes = server_notes.strip()
         # Server-side fallback re-sends the same body to another model, so the
         # thinking setting must be one every model takes: adaptive only.
         self.fallbacks = fallbacks and thinking == "adaptive" and model not in NO_FALLBACK
@@ -182,6 +186,10 @@ class Agent:
         started = time.monotonic()
         d = Decision()
         parts = [f"[sshtac] Run context (trusted):\n{context}"]
+        if self.server_notes:
+            parts.append(f"Operator notes about this server (trusted):\n{self.server_notes}")
+        if self.background:
+            parts.append(wrap_untrusted("server_background", self.background))
         if notes:
             parts.append("Operator notes (trusted):\n" + "\n".join(f"- {n}" for n in notes))
         parts.append(wrap_untrusted("delta_report", report, id=report_id))

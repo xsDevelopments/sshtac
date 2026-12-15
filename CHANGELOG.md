@@ -43,6 +43,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 - `/block <ip> [ttl]` and `/unblock <ip>` in the control pane run at once. `/note` stays context for the AI's next call, which waits for the next anomaly.
 - An attacker that comes back after its block expires is blocked for twice as long each time, up to `block_ttl_max`.
 - `ttl_warble = [min, max]` in a profile (each -32768 to 32767) varies each AI block by a random number of seconds in that range. The default `[0, 0]` keeps TTLs exact.
+- `sshtac learn HOST` builds a summary of what is normal on a server, from a snapshot (new read-only subcommand `query snapshot`) and its watch-mode logs. Once you approve it, watch mode gives it to the AI as background for that server.
 
 ### Changed
 

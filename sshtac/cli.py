@@ -21,6 +21,9 @@
     sshtac runs show RUN          one run's summary
     sshtac runs compare RUN_A RUN_B
                                   two runs side by side (for A/B tests of profiles)
+    sshtac learn HOST [--logs-only] [--profile P]
+                                  build or update HOST's behaviour summary for watch mode, and
+                                  approve it (no HOST: list them; --show: print one)
 
 Watch mode itself starts from inside a session: F9 (or /watch [profile] in the chat).
 
@@ -44,7 +47,7 @@ from pathlib import Path
 from sshtac import __version__
 
 CLIENT_CMDS = {"send", "approve", "reject", "edit", "mark", "copy"}
-WATCH_CMDS = {"watch", "runs", "_watch-key", "_watch-engine", "_watch-diag", "_watch-log"}
+WATCH_CMDS = {"watch", "runs", "learn", "_watch-key", "_watch-engine", "_watch-diag", "_watch-log"}
 INTERNAL = {"core", "exec", "stop", "config", "report", "review", "_ssh", "_shell"} | CLIENT_CMDS | WATCH_CMDS
 MAX_SELECTION_READ = 2 * 1024 * 1024
 
@@ -93,6 +96,11 @@ def _parser() -> argparse.ArgumentParser:
     rn = sub.add_parser("runs")
     rn.add_argument("what", nargs="?", default="list", choices=["list", "show", "compare"])
     rn.add_argument("ids", nargs="*")
+    ln = sub.add_parser("learn")
+    ln.add_argument("host", nargs="?")
+    ln.add_argument("--show", action="store_true")
+    ln.add_argument("--logs-only", action="store_true")
+    ln.add_argument("--profile")
     c = sub.add_parser("config")
     g = c.add_mutually_exclusive_group()
     g.add_argument("--init", action="store_true")
@@ -393,6 +401,95 @@ def _runs_cmd(args) -> int:
     return 2
 
 
+def _ask(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        print()
+        return False
+
+
+def _learn_cmd(args, helper=None) -> int:
+    """Build a server's behaviour summary, show it, and save it if approved."""
+    import difflib
+    from datetime import datetime, timezone
+
+    from sshtac.config import ConfigError
+    from sshtac.pipeline import redact
+    from sshtac.watch import learn
+    from sshtac.watch import profile as P
+    from sshtac.watch.helper import Helper, Target
+
+    if not args.host:
+        files = sorted(learn.servers_dir().glob("*.md"))
+        for f in files:
+            b = learn.parse(f.read_text(encoding="utf-8", errors="replace"))
+            print(f"{f.stem:<40} learned {b.learned_at[:10] or '?':<10}  {len(b.notes)} operator note(s)")
+        if not files:
+            print("no behaviour summaries yet")
+        print("\nsshtac learn HOST [--logs-only] [--profile P] builds or updates one; learn HOST --show prints it")
+        return 0
+    try:
+        path = learn.summary_path(args.host)
+        old = learn.load(args.host)
+        if args.show:
+            if old is None:
+                print(f"sshtac: no summary for {args.host} (run: sshtac learn {args.host})", file=sys.stderr)
+                return 1
+            print(old.to_text(), end="")
+            return 0
+        prof = P.load(args.profile) if args.profile else P.DEFAULTS
+        pipeline = _load_config(None).pipeline()
+    except (learn.LearnError, P.ProfileError, ConfigError) as e:
+        print(f"sshtac: {e}", file=sys.stderr)
+        return 1
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    snap = None
+    if not args.logs_only:
+        helper = helper or Helper(Target(args.host, prof["ssh_user"], prof["ssh_key"], prof["ssh_port"]))
+        print(f"sshtac: reading a snapshot from {args.host} …", file=sys.stderr)
+        r = helper.run(["query", "snapshot"])
+        if r.code == 0:
+            snap = learn.parse_snapshot(r.stdout)
+        else:
+            why = learn.one_line(r.stderr or r.stdout) or f"exit {r.code}"
+            print(f"sshtac: no snapshot: {why}", file=sys.stderr)
+            if "query must be one of" in r.stdout + r.stderr:
+                print("sshtac: its sysx-agent is too old: upload sysx-sentry/ and run install.sh there again", file=sys.stderr)
+            print("sshtac: carrying on with the logs alone", file=sys.stderr)
+    hist = learn.history(args.host)
+    if snap is None and not hist.runs:
+        print(f"sshtac: nothing to learn from: no snapshot, and no watch runs for {args.host}", file=sys.stderr)
+        return 1
+    text, _ = redact(learn.render(args.host, hist, snap), pipeline.patterns, pipeline.entropy)
+    new = learn.Behaviour(text, list(old.notes) if old else [], now)
+
+    print(f"\n{text}\n")
+    if old:
+        diff = list(difflib.unified_diff(old.learned.splitlines(), text.splitlines(), "approved", "new", lineterm="", n=0))
+        print("Changes since the approved summary:" if diff else "No changes since the approved summary.")
+        print("\n".join(diff))
+    if not sys.stdin.isatty():
+        print("sshtac: not saved: approving a summary needs a terminal", file=sys.stderr)
+        return 0
+    try:
+        notes = learn.new_notes(hist, old)
+        if notes:
+            print("Notes you typed in watch runs. Keep only lasting facts about this server: the AI trusts them in every run.")
+        new.notes += [n for n in notes if _ask(f"  keep: {n}")]
+        print("\nCheck that everything above belongs on this server: the AI will treat it as usual.")
+        if not _ask("Use this summary?"):
+            print("not saved" + ("; the approved summary stays in use" if old else ""))
+            return 0
+    except KeyboardInterrupt:
+        print("\nnot saved")
+        return 130
+    learn.save(args.host, new)
+    print(f"saved: {path}\nNew watch runs on {args.host} use it. Add your own facts under \"{learn.NOTES_HEADING}\" in that file.")
+    return 0
+
+
 def take_name(argv: list[str]) -> tuple[str | None, list[str]]:
     """Leading --name NAME / --name=NAME, before any ssh argument. Anything
     after the first other argument belongs to ssh and is left alone."""
@@ -456,6 +553,8 @@ def main(argv: list[str] | None = None) -> int:
         return _watch_cmd(args)
     if args.cmd == "runs":
         return _runs_cmd(args)
+    if args.cmd == "learn":
+        return _learn_cmd(args)
     if args.cmd == "_ssh":
         from sshtac.launcher import exec_ssh
 

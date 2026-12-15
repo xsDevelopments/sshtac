@@ -46,7 +46,7 @@ from sshtac.pipeline import redact, strip
 from sshtac.tmuxctl import Tmux, TmuxError
 from sshtac.ui import ChatUI, style
 from sshtac.watch import profile as P
-from sshtac.watch import runs
+from sshtac.watch import learn, runs
 from sshtac.watch.engine import Engine, new_run_id
 from sshtac.watch.helper import Helper, Target
 
@@ -464,8 +464,13 @@ class WatchApp:
             self.ui.read_line("press Enter to close ")
             self._close_window()
             return 1
+        behaviour = None
+        try:
+            behaviour = learn.load(resolved["host"])
+        except learn.LearnError as e:
+            self.say(f"running without the server's behaviour summary: {e}", "yellow")
         eng = Engine(resolved, run_id=run_id, helper=helper, client=client, log=self.audit.event,
-                     redact=self.redact, notify=self.notify)
+                     redact=self.redact, notify=self.notify, behaviour=behaviour)
         eng.on_change = self.update_status
         eng.on_briefing = self.send_briefing
         try:
@@ -481,6 +486,8 @@ class WatchApp:
             sys.stdout.flush()
         self.say(f"watch run {run_id}: profile {resolved['name']} ({resolved['autonomy']}), host {resolved['host']}, "
                  f"config {eng.config_hash}", "bold")
+        self.say(f"behaviour summary: learned {behaviour.learned_at[:10] or 'at an unknown date'}, {len(behaviour.notes)} operator note(s)"
+                 if behaviour else f"no behaviour summary for this server yet (sshtac learn {resolved['host']})", "dim")
         status = helper.status().result
         if status.get("paused"):
             eng.state.paused, eng.state.pause_reason = True, "the server's pause flag was already set"

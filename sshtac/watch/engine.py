@@ -32,7 +32,7 @@ from typing import Any, Callable
 from sshtac import __version__
 from sshtac.watch import agent as agent_mod
 from sshtac.watch import profile as profile_mod
-from sshtac.watch import runs
+from sshtac.watch import learn, runs
 from sshtac.watch.stream import Delta, DeltaParser, Heartbeat, Info, Malformed
 from sshtac.watch.validate import Invalid, Rules, check_action, check_query, parse_networks
 
@@ -100,6 +100,7 @@ class Engine:
         notify: Callable[[str, str], None] = lambda colour, text: None,
         clock: Callable[[], float] = time.time,
         pager: Callable[[list[str]], None] | None = None,
+        behaviour: learn.Behaviour | None = None,
     ):
         self.p = resolved
         self.run_id = run_id
@@ -115,10 +116,12 @@ class Engine:
         self.held: dict[str, Held] = {}
         self.rules = Rules(ttl_min=resolved["block_ttl_min"], ttl_max=resolved["block_ttl_max"],
                            ttl_default=resolved["block_ttl_default"])
+        background, server_notes = learn.for_agent(behaviour) if behaviour else ("", "")
+        self.behaviour = behaviour
         self.agent = agent_mod.Agent(
             client, resolved["model"], effort=resolved["effort"], thinking=resolved["thinking"],
             max_tokens=resolved["max_output_tokens"], max_query_rounds=resolved["max_query_rounds"],
-            objectives=resolved["objectives"],
+            objectives=resolved["objectives"], background=background, server_notes=server_notes,
         )
         self.prices = profile_mod.prices(resolved)
         self.config_hash = profile_mod.config_hash(resolved)
@@ -138,7 +141,9 @@ class Engine:
         self.state.last_heartbeat = self.clock()
         self.log("run_start", profile=self.p["name"], config=self.p, config_hash=self.config_hash,
                  prompt_version=agent_mod.prompt_version(), version=__version__,
-                 never_block=[str(n) for n in self.rules.never_block])
+                 never_block=[str(n) for n in self.rules.never_block],
+                 behaviour=({"learned": self.behaviour.learned_at, "hash": self.behaviour.digest()}
+                            if self.behaviour else None))
         self.notify("bold", f"watch run {self.run_id}: profile {self.p['name']} ({self.p['autonomy']}), "
                             f"host {self.p['host']}, config {self.config_hash}")
         self._changed()

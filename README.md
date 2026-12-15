@@ -314,6 +314,33 @@ reasoning, actions taken and blocks still active. The briefing goes to the AI wi
 message, so you can ask "what's going on?" and carry on with F7/F8 in your own shell, where the AI
 can propose anything and you approve it.
 
+### Teaching it what is normal
+
+```
+sshtac learn web-01.example.com              build or update the summary, then approve it
+sshtac learn                                list the summaries
+sshtac learn HOST --show                    print one
+sshtac learn HOST --logs-only               don't connect; use the audit logs only
+```
+
+Each server can have a **behaviour summary**, which watch mode loads by host name (not by profile).
+`sshtac learn` builds it in plain code, without an AI call, from two sources:
+
+- **a snapshot of the server**: listening ports, running services, timers, cron files, logins and
+  known outbound destinations. This needs the current `sysx-sentry/` on the server;
+- **the watch-mode audit logs**: reports that recur and how often, how they were judged, and who
+  attacks the server.
+
+It then offers the `/note` lines from past runs one by one, shows what changed since the last
+approved version, and saves only if you say yes. The file is `~/.config/sshtac/servers/<host>.md`.
+Add your own facts under `## Operator notes`: they survive updates, and the AI trusts them. The rest
+is rebuilt each time, and the AI gets it as untrusted background, because it holds names an attacker
+can influence.
+
+Read it before you approve it: an intruder who is already on the server would be in the snapshot too.
+The summary never turns off a check or changes what the AI may do. Run `sshtac learn` again after you
+change the server, or after more watch runs. A run uses the summary that was there when it started.
+
 ### What the AI can do
 
 The model replies in a fixed JSON format: a verdict (`benign`, `suspicious` or `active_attack`), a
@@ -533,6 +560,7 @@ sshtac review [LOGS... | --all]                     policy vs the AI's labels, o
 sshtac watch profiles                               watch-mode profiles
 sshtac watch --replay DIR --profile P [--fake-model] decision loop on recorded reports
 sshtac runs [list] | runs show RUN | runs compare A B   watch-mode run summaries
+sshtac learn [HOST] [--show | --logs-only]          a server's behaviour summary for watch mode
 ```
 
 The session is named after the host (`sshtac-web-01-example-com`, or `sshtac-local`). Running `sshtac` again
