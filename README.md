@@ -364,7 +364,8 @@ anomaly.
   times and counts: a different finding still goes to the AI;
 - the **circuit breaker**: too many actions in an hour, or one more repeat than that within an
   hour (a runaway). The run drops to `propose` and pages (`page_command`). A slow repeat, such as
-  a scanner that comes back every hour or two, is only skipped;
+  a scanner that comes back every hour or two, is only skipped, and so is one the AI judged benign
+  every time;
 - the **spend ceiling** and the **duration**, which stop the run;
 - a **missing heartbeat** (3 intervals), which pages. The diagnostic connection reconnects by itself
   with backoff.

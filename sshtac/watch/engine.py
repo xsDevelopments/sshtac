@@ -65,7 +65,7 @@ class EngineState:
     last_heartbeat: float = 0.0
     heartbeat_alarm: bool = False
     heartbeats: int = 0
-    # Delta.signature -> [times seen, the most recent arrival times (limit + 1 of them)]
+    # Delta.signature -> [times seen, the most recent arrival times (limit + 1 of them), its verdicts]
     repeats: dict[str, list[Any]] = field(default_factory=dict)
     action_seq: int = 0
     tokens: dict[str, int] = field(default_factory=lambda: dict(input=0, output=0, cache_read=0, cache_write=0))
@@ -238,17 +238,20 @@ class Engine:
             # reports still repeats, and a new finding still reaches the AI.
             sig = d.signature
             limit = self.p["circuit_breaker"]["max_repeat_invocations"]
-            seen = self.state.repeats.pop(sig, None) or [0, collections.deque(maxlen=limit + 1)]
+            seen = self.state.repeats.pop(sig, None) or [0, collections.deque(maxlen=limit + 1), set()]
             seen[0] += 1
             seen[1].append(received)
             self.state.repeats[sig] = seen  # most recent last
             if len(self.state.repeats) > MAX_SIGNATURES:
                 del self.state.repeats[next(iter(self.state.repeats))]
-            repeat, times = seen[0], seen[1]
+            repeat, times, verdicts = seen
             # A runaway (the same report every few minutes) trips the breaker. A slow,
             # recurring one (a scanner back every hour or two) is only skipped: tripping
             # on it left the next real attack held for approval on daedalus.
             fast = len(times) == limit + 1 and times[-1] - times[0] <= REPEAT_WINDOW
+            # Judged benign every time: noise, not a runaway. server-mail: one new snap
+            # unit, reported every cycle, held every later action for approval.
+            benign = verdicts == {"benign"}
             paused = self.state.paused
         self.log("delta_report", report_id=d.report_id, server_ts=d.ts, triggered=list(d.triggered), text=report)
         self.notify("cyan", f"anomaly {d.report_id}: {d.fingerprint}")
@@ -257,10 +260,10 @@ class Engine:
             self.notify("dim", "  paused: not sent to the AI")
             return
         if repeat > limit:
-            if fast:
+            if fast and not benign:
                 self.trip_breaker(f"the same anomaly ({d.fingerprint}) {limit + 1} times within an hour")
-            self.log("delta_skipped", report_id=d.report_id, detail=f"repeat {repeat} > {limit}")
-            self.notify("dim", f"  same anomaly {repeat} times: not sent to the AI")
+            self.log("delta_skipped", report_id=d.report_id, detail=f"repeat {repeat} > {limit}{', benign' if benign else ''}")
+            self.notify("dim", f"  same anomaly {repeat} times{', judged benign' if benign else ''}: not sent to the AI")
             return
         if self.state.spend >= self.p["spend_ceiling_usd"]:
             self.stop("spend ceiling reached")
@@ -275,6 +278,7 @@ class Engine:
             err = describe_error(e)
             with self._lock:
                 self.state.verdicts["error"] += 1
+                verdicts.add("error")
             self.log("model_error", report_id=d.report_id, error=err)
             self.notify("red", f"  model call failed: {err}")
             self._changed()
@@ -283,11 +287,13 @@ class Engine:
         if decision.error:
             with self._lock:
                 self.state.verdicts["error"] += 1
+                verdicts.add("error")
             self.log("model_failed", report_id=d.report_id, error=decision.error, refused=decision.refused)
             self.notify("yellow", f"  no decision: {decision.error}")
         else:
             with self._lock:
                 self.state.verdicts[decision.verdict] += 1
+                verdicts.add(decision.verdict)
                 self.state.last_verdict, self.state.last_rationale = decision.verdict, decision.rationale
             self.log("verdict", report_id=d.report_id, verdict=decision.verdict, rationale=decision.rationale,
                      actions=decision.actions, queries=decision.queries_run, rounds=decision.rounds,

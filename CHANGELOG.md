@@ -28,6 +28,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 - Autonomy levels `auto`, `propose` and `shadow`, with a per-action policy (`auto` or `approve`).
 - A circuit breaker (actions per hour, repeated invocations on the same anomaly) that drops the
   run to `propose` and pages. Also a spend ceiling, a duration limit and a heartbeat watchdog.
+- A repeated anomaly that the AI judged benign every time is skipped without tripping the breaker.
 - Any key in the diagnostic or log pane pauses the run. `/note` adds trusted context for the next
   model call, and `/note reversed <id>` marks a false positive.
 - A handoff briefing to the chat pane when watch mode pauses, stops or trips its breaker. It goes

@@ -398,6 +398,23 @@ class TestEngine(unittest.TestCase):
         eng.handle_delta(report("FAKE_VERDICT benign", rid="bbbb0000", triggered="web"))
         self.assertEqual(eng.state.api_calls, 3)
 
+    def test_benign_repeats_are_skipped_without_tripping(self):
+        """server-mail: a new snap unit, judged benign three times, tripped the breaker two
+        minutes into the run, and every later action would have waited for approval."""
+        unit = "[services]\nunits/timers not in the baseline:\n  snap.lxd.workaround.service"
+        for verdicts, trips in ((["benign"] * 3, False), (["benign", "suspicious", "benign"], True)):
+            with self.subTest(verdicts):
+                eng, log, clock, _ = make_engine(profile(circuit_breaker={"max_repeat_invocations": 3}))
+                for i in range(20):
+                    # The cue sits in the timers table, which isn't part of the signature.
+                    cue = f"\ntimers:\nFAKE_VERDICT {verdicts[min(i, 2)]}"
+                    eng.handle_delta(report(unit + cue, rid=f"aaaa00{i:02d}", triggered="services"))
+                    clock.advance(30)
+                self.assertEqual(eng.state.api_calls, 3)
+                self.assertEqual(len(log.of("delta_skipped")), 17)
+                self.assertEqual(bool(eng.state.breaker), trips)
+                self.assertEqual(bool(log.of("page")), trips)
+
     def test_slow_repeats_are_skipped_without_tripping(self):
         """daedalus: one scanner came back every 1-2 hours. Its 4th report tripped the breaker,
         and a real attack hours later was held instead of blocked."""
@@ -512,7 +529,7 @@ class TestEngine(unittest.TestCase):
         eng, log, _, _ = make_engine(profile(circuit_breaker={"max_repeat_invocations": 2}))
         for i in range(4):
             for body, pid in (("rsync /x root@192.0.2.8:/tmp/", 100 + i), ("ssh root@192.0.2.8 mysql", 200 + i)):
-                text = f"FAKE_VERDICT benign\n[processes]\nnew process: {pid} 1 root 00:1{i} 0.0 0.1 {body}"
+                text = f"FAKE_VERDICT suspicious\n[processes]\nnew process: {pid} 1 root 00:1{i} 0.0 0.1 {body}"
                 eng.handle_delta(report(text, rid=f"aaaa00{pid}", triggered="processes"))
         self.assertEqual(eng.state.api_calls, 4)  # each report twice, then skipped
         self.assertEqual(len(log.of("delta_skipped")), 4)
