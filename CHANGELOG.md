@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1: Web logs
 
 - The web check finds per-site logs in `/var/log/apache2/`, `/var/log/nginx/` and `/var/log/httpd/` by itself, reads
   Apache's `other_vhosts_access.log`, and skips PHP-FPM logs. `install.sh` updates `web_logs` unless you edited it.
