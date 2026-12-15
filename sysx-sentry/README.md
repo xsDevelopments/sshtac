@@ -184,9 +184,12 @@ Each report starts with `SUMMARY triggered=<checks> host=<name> interval=<s>`,
 has one section per triggered check, and ends with a `[quiet]` line naming the
 rest.
 
-`web_logs` in `agent.conf` takes wildcards. By default it covers the main nginx and
-Apache logs and `/var/www/html/*/logs/`. A run starts by saying how many logs it
-reads and which it has no permission to read. If sites sit behind a proxy such as
+`web_logs` in `agent.conf` takes wildcards. By default it covers every access log in
+`/var/log/nginx/`, `/var/log/apache2/`, `/var/log/httpd/` and `/var/www/html/*/logs/`,
+except PHP-FPM's, up to 100 files. A run starts by listing the logs it reads, the
+folders it can't open, and the files it has no permission to read, one per line. `install.sh`
+also names the locked folders and prints a `setfacl` command for each; it changes no
+permissions itself. If sites sit behind a proxy such as
 Cloudflare, log the visitor's real address, or the proxy's is the one reported.
 
 ## Uninstall

@@ -398,6 +398,15 @@ class TestEngine(unittest.TestCase):
         eng.handle_delta(report("FAKE_VERDICT benign", rid="bbbb0000", triggered="web"))
         self.assertEqual(eng.state.api_calls, 3)
 
+    def test_start_up_lists_stay_out_of_the_control_pane(self):
+        eng, log, _, _ = make_engine()
+        said = []
+        eng.notify = lambda colour, text: said.append(text)
+        for line in ("web check: reading 1 access logs:", "- /var/log/apache2/a-access.log"):
+            eng.feed_line(f"SYSX INFO {line}")
+        self.assertEqual(said, ["server: web check: reading 1 access logs:"])
+        self.assertEqual(len(log.of("diagnostic_info")), 2)  # both are in the log
+
     def test_status_line_is_only_sent_when_it_changes(self):
         """14 runs setting two tmux options every second kept tmux at 44% of a core."""
         import threading

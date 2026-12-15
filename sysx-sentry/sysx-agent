@@ -42,7 +42,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # Paths. Module constants, not env vars: tests patch them, and nothing a caller
 # sends can move them.
@@ -76,8 +76,8 @@ DEFAULT_AGENT_CONF = {
     # The management path: the sshtac host and the VPN range. isolate_host keeps
     # SSH open to these; block_ip refuses them as if they were on the never-block list.
     "management": "",
-    "web_logs": "/var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log"
-                " /var/www/html/*/logs/*access.log /var/www/html/*/logs/*access_log",
+    "web_logs": "/var/log/nginx/*access*.log /var/log/apache2/*access*.log /var/log/httpd/*access_log"
+                " /var/www/html/*/logs/*access*.log /var/www/html/*/logs/*access_log",
 }
 
 THRESHOLD_KEYS = (
@@ -109,9 +109,11 @@ def agent_conf() -> dict[str, str]:
 
 def web_log_files(patterns: str) -> list[str]:
     """The access logs to read: `web_logs` may hold wildcards. Regular files only,
-    as a site's user may be able to write its log folder (a FIFO would hang us)."""
+    as a site's user may be able to write its log folder (a FIFO would hang us). Not
+    PHP-FPM's logs: they repeat the web server's requests in another format."""
     found = [p for pattern in patterns.split() for p in sorted(glob.glob(pattern))]
-    return [p for p in dict.fromkeys(found) if os.path.isfile(p) and re.fullmatch(r"[A-Za-z0-9_./:@+-]+", p)][:100]
+    return [p for p in dict.fromkeys(found) if os.path.isfile(p) and re.fullmatch(r"[A-Za-z0-9_./:@+-]+", p)
+            and not re.search(r"(^|[._-])fpm[._-]", os.path.basename(p))][:100]
 
 
 def conf_int(conf: dict[str, str], key: str) -> int:

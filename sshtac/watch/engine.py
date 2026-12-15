@@ -199,7 +199,8 @@ class Engine:
             self.handle_delta(ev)
         elif isinstance(ev, Info):
             self.log("diagnostic_info", text=ev.text)
-            self.notify("dim", f"server: {ev.text}")
+            if not ev.text.startswith("- "):  # a list's items: only in the diagnostic and log panes
+                self.notify("dim", f"server: {ev.text}")
         elif isinstance(ev, Malformed):
             self.log("report_malformed", reason=ev.reason)
             self.notify("yellow", ev.reason)

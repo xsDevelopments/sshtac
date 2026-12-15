@@ -55,15 +55,50 @@ new_ports() {
 }
 # web_log_files "PATTERN...": the access logs to read, one per line. Patterns may
 # hold wildcards (per-site logs). Regular files only: a site's own user may be able
-# to write its log folder, and a FIFO there would hang the loop. At most 100.
+# to write its log folder, and a FIFO there would hang the loop. Not PHP-FPM's logs:
+# they repeat the web server's requests in another format.
 web_log_files() {
     local f
     for f in $1; do
+        [[ "${f##*/}" =~ (^|[._-])fpm[._-] ]] && continue
         [ -f "$f" ] && [[ "$f" =~ ^[A-Za-z0-9_./:@+-]+$ ]] && printf '%s\n' "$f"
-    done | awk '!seen[$0]++' | head -100
+    done | awk '!seen[$0]++'
+}
+WEB_MAX=100  # logs read per cycle
+# web_locked "PATTERN...": folders these patterns lead to that we can't list, so any
+# logs in them are missing from web_log_files.
+web_locked() {
+    local p d
+    for p in $(set -f; printf '%s\n' $1 | sed 's|/[^/]*$||'); do   # unquoted: the folder part is expanded here
+        d=$p
+        while [[ "$d" == *[*?[]* ]]; do d=${d%/*}; done       # no match: is the folder above locked?
+        [ -d "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; } && [[ "$d" =~ ^[A-Za-z0-9_./:@+-]+$ ]] && printf '%s\n' "$d"
+    done | sort -u
+}
+# web_summary "PATTERN...": said once when a run starts: the logs read and what is
+# missing, one per line.
+web_summary() {
+    local f n=0 ok="" no="" shut nl=$'\n'
+    while IFS= read -r f; do
+        n=$((n + 1)); [ "$n" -gt "$WEB_MAX" ] && continue
+        if [ -r "$f" ]; then ok="$ok$f$nl"; else no="$no$f$nl"; fi
+    done < <(web_log_files "$1")
+    shut=$(web_locked "$1")
+    web_list "web check: reading %d access logs" "$ok"
+    [ "$n" -gt "$WEB_MAX" ] && echo "@@INFO web check: only the first $WEB_MAX of $n logs are used"
+    [ -n "$shut" ] && web_list "web check: cannot open %d log folders" "$shut$nl"
+    [ -n "$no" ] && web_list "web check: no permission to read %d logs" "$no"
+    return 0
+}
+web_list() {  # web_list FORMAT LINES: a heading with the count, then "- item" lines
+    local count
+    count=$(printf %s "$2" | grep -c .)
+    printf "@@INFO $1$([ "$count" -gt 0 ] && echo :)\n" "$count"
+    printf %s "$2" | sed 's/^/@@INFO - /'
 }
 # web_findings FILE NAME REQS_PER_IP 5XX ODD_PATHS SQLI: what is worth reporting in
-# these new log lines (combined format), or nothing. SQL injection is matched on the
+# these new log lines (combined format, with or without Apache's vhost:port in front),
+# or nothing. SQL injection is matched on the
 # decoded request and counted per address when the server answered it (2xx or 5xx):
 # a 403 means it was refused, and fail2ban can deal with that.
 web_findings() {
@@ -78,7 +113,9 @@ web_findings() {
         {
             line = $0; gsub(/\\"/, "", line)   # a quote inside the request
             split(line, q, "\""); split(q[3], a, " ")
-            s = a[1]; n[$1]++; total++; st[s]++
+            # other_vhosts_access.log: "site:443 192.0.2.7 - - [...". Otherwise $2 is "-".
+            ip = ($2 ~ /^[0-9A-Fa-f.:]+$/ && $2 ~ /[.:]/) ? $2 : $1
+            s = a[1]; n[ip]++; total++; st[s]++
             if (s ~ /^5/) five++
             r = path = q[2]; inj = 0; refused = 1
             sub(/^[A-Z]+ /, "", path); sub(/ HTTP\/[0-9.]+$/, "", path)
@@ -90,15 +127,15 @@ web_findings() {
                 injected++
                 if (s ~ /^[25]/) {
                     refused = 0
-                    if (!($1 in got)) ips[++k] = $1
-                    got[$1]++; answered++
-                    if (index(" " codes[$1] " ", " " s " ") == 0) codes[$1] = codes[$1] (codes[$1] == "" ? "" : " ") s
-                    if (++shown <= 5) seg = seg "    " $1 " " s " " substr(path, 1, 200) "\n"
+                    if (!(ip in got)) ips[++k] = ip
+                    got[ip]++; answered++
+                    if (index(" " codes[ip] " ", " " s " ") == 0) codes[ip] = codes[ip] (codes[ip] == "" ? "" : " ") s
+                    if (++shown <= 5) seg = seg "    " ip " " s " " substr(path, 1, 200) "\n"
                 }
             }
             if (inj || path ~ /\.\.\/|\/etc\/passwd|\.env|wp-login|xmlrpc|phpmyadmin|union.*select|<script|\/\.git|cgi-bin|\$\{jndi/) {
                 o++
-                if (refused && length(eg) < 400) eg = eg "    " $1 " " substr(path, 1, 200) "\n"
+                if (refused && length(eg) < 400) eg = eg "    " ip " " substr(path, 1, 200) "\n"
             }
         }
         END {
@@ -121,6 +158,8 @@ web_findings() {
 #   sysx-agent-diagnostic.sh --filter-procs LIMIT SELF NEW_PIDS PS_FILE
 #   sysx-agent-diagnostic.sh --new-ports BASELINE CURRENT LO HI
 #   sysx-agent-diagnostic.sh --web-log-files "PATTERN..."
+#   sysx-agent-diagnostic.sh --web-summary "PATTERN..."
+#   sysx-agent-diagnostic.sh --web-locked "PATTERN..."   (install.sh uses this)
 #   sysx-agent-diagnostic.sh --web-findings FILE NAME REQS_PER_IP 5XX ODD_PATHS SQLI
 if [ "${1:-}" = "--filter-procs" ]; then
     shift
@@ -135,6 +174,16 @@ fi
 if [ "${1:-}" = "--web-log-files" ]; then
     shift
     web_log_files "$@"
+    exit
+fi
+if [ "${1:-}" = "--web-summary" ]; then
+    shift
+    web_summary "$@"
+    exit
+fi
+if [ "${1:-}" = "--web-locked" ]; then
+    shift
+    web_locked "$@"
     exit
 fi
 if [ "${1:-}" = "--web-findings" ]; then
@@ -354,7 +403,7 @@ check_web() {
             web_findings "$WORK/web" "$f" "${T[WEB_REQS_PER_IP]}" "${T[WEB_5XX]}" "${T[WEB_ODD_PATHS]}" "${T[WEB_SQLI]}" >> "$WORK/web.out"
         fi
         echo "$ino $size" > "$PREV/web.$key"
-    done < <(web_log_files "$WEB_LOGS")
+    done < <(web_log_files "$WEB_LOGS" | head -n "$WEB_MAX")
     [ -s "$WORK/web.out" ] && section web < "$WORK/web.out"
     rm -f "$WORK/web.out"
 }
@@ -433,11 +482,7 @@ check_outbound() {
 ALL_CHECKS=(ssh_auth sudo logins ports processes resources web firewall integrity services outbound)
 
 # ----------------------------------------------------------------- loop
-web_ok=0 web_no=""
-while IFS= read -r f; do
-    if [ -r "$f" ]; then web_ok=$((web_ok + 1)); else web_no="$web_no $f"; fi
-done < <(web_log_files "$WEB_LOGS")
-echo "@@INFO web check: reading $web_ok access logs${web_no:+; no permission to read:${web_no:0:500}}"
+web_summary "$WEB_LOGS"
 while :; do
     : > "$WORK/report"
     : > "$WORK/triggered"

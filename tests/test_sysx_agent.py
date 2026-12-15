@@ -554,10 +554,105 @@ class TestDiagnosticWeb(unittest.TestCase):
     def test_threshold_zero_turns_it_off(self):
         self.assertEqual(self.findings(("192.0.2.7", self.ATTACKS[0], 200), limits=("600", "100", "30", "0")), "")
 
+    def test_vhost_format_reports_the_visitor(self):
+        """Apache's other_vhosts_access.log puts "site:port" before the visitor's address."""
+        for ip in ("192.0.2.7", "2001:db8::7"):
+            with tempfile.TemporaryDirectory() as d:
+                log = Path(d, "log")
+                log.write_text(f'web-01.example:443 {ip} - - [15/Dec/2026:20:55:17 +1100] "GET {self.ATTACKS[1]} HTTP/1.1" '
+                               '200 844 "-" "UA"\n')
+                out = self.sh("--web-findings", str(log), "x.log", "600", "100", "30", "1")
+                self.assertIn(f"answered ( 200 ) from {ip}\n", out)
+                self.assertNotIn("web-01.example", out)
+            # An IPv6 address in the plain format isn't mistaken for "site:port".
+            self.assertIn(f"answered ( 200 ) from {ip}\n", self.findings((ip, self.ATTACKS[1], 200)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can open everything")
+    def test_start_up_lists_one_log_per_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            for p in ("a", "b", "shut"):
+                Path(d, p, "logs").mkdir(parents=True)
+            for p in ("a/logs/a-access.log", "b/logs/b-access.log", "b/logs/c-access.log"):
+                Path(d, p).write_text("x\n")
+            Path(d, "b/logs/c-access.log").chmod(0)
+            Path(d, "shut/logs").chmod(0)
+            try:
+                out = self.sh("--web-summary", f"{d}/*/logs/*access*.log")
+            finally:
+                Path(d, "shut/logs").chmod(0o700)
+            self.assertEqual(out.splitlines(), [
+                "@@INFO web check: reading 2 access logs:", f"@@INFO - {d}/a/logs/a-access.log",
+                f"@@INFO - {d}/b/logs/b-access.log",
+                "@@INFO web check: cannot open 1 log folders:", f"@@INFO - {d}/shut/logs",
+                "@@INFO web check: no permission to read 1 logs:", f"@@INFO - {d}/b/logs/c-access.log"])
+            self.assertEqual(self.sh("--web-summary", f"{d}/none/*.log"), "@@INFO web check: reading 0 access logs\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can open everything")
+    def test_locked_log_folders_are_named(self):
+        """Seen live: site logs in folders only the site's own group could open were missed silently."""
+        with tempfile.TemporaryDirectory() as d:
+            for p in ("a/logs", "b/logs", "c/logs", "shut/x/logs"):
+                Path(d, p).mkdir(parents=True)
+            Path(d, "a/logs/a-access.log").write_text("x\n")
+            locked = [Path(d, "b/logs"), Path(d, "c/logs"), Path(d, "shut")]
+            for p, mode in zip(locked, (0, 0o444, 0)):
+                p.chmod(mode)
+            try:
+                patterns = f"{d}/*/logs/*access*.log {d}/shut/*/logs/*.log {d}/missing/*.log"
+                self.assertEqual(self.sh("--web-locked", patterns).split(), [str(p) for p in locked])
+                self.assertEqual(self.sh("--web-locked", f"{d}/a/logs/*.log"), "")
+            finally:
+                for p in locked:
+                    p.chmod(0o700)
+
+    def install_part(self, start, end, script, *args):
+        """Run one part of install.sh with `script` around it."""
+        import subprocess
+
+        text = (SERVER / "install.sh").read_text()
+        part = text[text.index(start):]
+        part = part[:part.index(end) + len(end)]
+        p = subprocess.run(["bash", "-euc", script.replace("PART", part), "t", *args], capture_output=True, text=True,
+                           timeout=30)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return p.stdout
+
+    def test_install_suggests_access_but_not_through_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp).resolve()
+            Path(d, "site/logs").mkdir(parents=True)
+            Path(d, "evil").mkdir()
+            Path(d, "evil/logs").symlink_to("/etc")
+            out = self.install_part("web_access_help() {", "\n}\n", 'USER_NAME=sysx-agent\nPART\nprintf "%s\\n" "$@" '
+                                    "| web_access_help", f"{d}/site/logs", f"{d}/evil/logs")
+        site, evil = out.splitlines()
+        self.assertIn(f"setfacl -m u:sysx-agent:rx,d:u:sysx-agent:r {d}/site/logs ", site)
+        self.assertIn("-type f", site)
+        self.assertNotIn("setfacl", evil)
+
+    @unittest.skipIf(sys.platform == "darwin", "install.sh is for Linux (GNU sed -i)")
+    def test_install_updates_default_web_logs_only(self):
+        new = next(line for line in (SERVER / "etc/agent.conf").read_text().splitlines() if line.startswith("web_logs"))
+        v1 = "web_logs = /var/log/nginx/access.log /var/log/apache2/access.log /var/log/httpd/access_log"
+        v2 = v1 + " /var/www/html/*/logs/*access.log /var/www/html/*/logs/*access_log"
+        for old, want in ((v1, new), (v2, new), (new, new), ("web_logs = /srv/my.log", "web_logs = /srv/my.log")):
+            with self.subTest(old), tempfile.TemporaryDirectory() as d:
+                conf = Path(d, "agent.conf")
+                conf.write_text(f"# a comment\n{old}\nquery_max_lines = 200\n")
+                self.install_part('V1_WEB="', "\nfi\n", 'HERE=$1 CONF=$2\nsay() { :; }\nPART', str(SERVER), d)
+                self.assertEqual(conf.read_text(), f"# a comment\n{want}\nquery_max_lines = 200\n")
+        self.assertEqual(new.removeprefix("web_logs = "), load_agent().DEFAULT_AGENT_CONF["web_logs"])
+
+    def test_server_and_client_versions_match(self):
+        from sshtac import __version__
+
+        self.assertEqual(load_agent().VERSION, __version__)
+
     def test_per_site_logs_are_found_the_same_way_by_both_programs(self):
         agent = load_agent()
         with tempfile.TemporaryDirectory() as d:
-            for p in ("a/logs/a.com-access.log", "b/logs/b-httpd-access.log", "b/logs/error.log", "b/logs/x y-access.log"):
+            for p in ("a/logs/a.com-access.log", "b/logs/b-httpd-access.log", "b/logs/error.log", "b/logs/x y-access.log",
+                      "b/logs/b-fpm-access.log", "b/logs/php8.2-fpm.access.log"):
                 Path(d, p).parent.mkdir(parents=True, exist_ok=True)
                 Path(d, p).write_text("x\n")
             os.mkfifo(Path(d, "a/logs/fifo-access.log"))  # reading it would hang the loop
