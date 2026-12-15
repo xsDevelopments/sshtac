@@ -59,6 +59,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 
 ### Fixed
 
+- Watch mode updates tmux's status line only when it changes. Updating it every second cost about half a CPU core with 14 runs open.
 - After `clear`, copying or sending new shell output could give only its last line, or miss its start.
 
 ### Deviations from the 0.4.0 spec

@@ -287,7 +287,7 @@ like this:
 
 Your main window (shell, chat, execute) is untouched, and **F9** switches between the two. The
 status line shows watch mode's state in both windows, for example
-`WATCH auto · 2 done · ♥ 12s · $0.04/5`. It turns red while something needs you: an action waiting
+`WATCH auto · 2 done · ♥ 10s · $0.04/5` (♥ is the time since the last heartbeat, in 10-second steps). It turns red while something needs you: an action waiting
 for approval, a tripped circuit breaker, a missed heartbeat, or a pause.
 
 | Do this | How |

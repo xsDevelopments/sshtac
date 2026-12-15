@@ -632,7 +632,8 @@ class Engine:
             f"- never-block list: {', '.join(str(n) for n in self.rules.never_block)}",
         ])
 
-    def status_line(self) -> str:
+    def status_line(self, heartbeat_step: int = 1) -> str:
+        """`heartbeat_step`: round the heartbeat's age down to this many seconds."""
         with self._lock:
             s = self.state
             hb = int(self.clock() - s.last_heartbeat) if s.last_heartbeat else -1
@@ -646,7 +647,7 @@ class Engine:
             if self.held:
                 parts.append(f"{len(self.held)} WAITING F8/F12")
             parts.append(f"{s.counts['executed']} done")
-            parts.append(f"♥ {hb}s" if hb >= 0 else "♥ -")
+            parts.append(f"♥ {hb - hb % heartbeat_step}s" if hb >= 0 else "♥ -")
             parts.append(f"${s.spend:.2f}/{self.p['spend_ceiling_usd']:.0f}")
         return " · ".join(parts)
 

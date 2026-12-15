@@ -54,6 +54,7 @@ WINDOW_NAME = "watch"
 WINDOW_OPT = "@sshtac_watch_window"
 STATUS_OPT = "@sshtac_watch_status"
 ALERT_OPT = "@sshtac_watch_alert"
+HEARTBEAT_STEP = 10  # the status line shows the heartbeat's age in steps this long
 DEFAULT_PROFILE = "bedding-in"
 
 
@@ -325,6 +326,8 @@ class WatchApp:
         self.panes: list[str] = []
         self.pipeline = cfg.pipeline()
         self.stopping = threading.Event()
+        self._shown: dict[str, str] = {}  # tmux option -> the value last set
+        self._show_lock = threading.Lock()
 
     # ------------------------------------------------------------------ helpers
 
@@ -616,11 +619,18 @@ class WatchApp:
         eng = self.engine
         if eng is None:
             return
-        try:
-            self.tmux.set_option(self.session, STATUS_OPT, eng.status_line().replace("#", "##"))
-            self.tmux.set_option(self.session, ALERT_OPT, "1" if eng.alert() else "")
-        except TmuxError:
-            pass
+        # Only what changed: every set-option makes tmux redraw all its clients. 14 runs
+        # setting both each second kept tmux at 44% of a core.
+        with self._show_lock:
+            for opt, value in ((STATUS_OPT, eng.status_line(HEARTBEAT_STEP).replace("#", "##")),
+                               (ALERT_OPT, "1" if eng.alert() else "")):
+                if self._shown.get(opt) == value:
+                    continue
+                try:
+                    self.tmux.set_option(self.session, opt, value)
+                except TmuxError:
+                    return
+                self._shown[opt] = value
 
     def send_briefing(self, text: str) -> None:
         try:

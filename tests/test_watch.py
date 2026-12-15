@@ -398,6 +398,41 @@ class TestEngine(unittest.TestCase):
         eng.handle_delta(report("FAKE_VERDICT benign", rid="bbbb0000", triggered="web"))
         self.assertEqual(eng.state.api_calls, 3)
 
+    def test_status_line_is_only_sent_when_it_changes(self):
+        """14 runs setting two tmux options every second kept tmux at 44% of a core."""
+        import threading
+
+        from sshtac.tmuxctl import TmuxError
+        from sshtac.watch import app
+
+        class FakeTmux:
+            sets, fail = [], False
+
+            def set_option(self, session, opt, value):
+                if self.fail:
+                    raise TmuxError("gone")
+                self.sets.append((opt, value))
+
+        eng, _, clock, _ = make_engine()
+        a = app.WatchApp.__new__(app.WatchApp)
+        a.engine, a.session, a.tmux, a._shown, a._show_lock = eng, "s", FakeTmux(), {}, threading.Lock()
+        for _ in range(60):  # a minute of ticks with a heartbeat every 30 s
+            if _ % 30 == 0:
+                eng.state.last_heartbeat = clock()
+            a.update_status()
+            clock.advance(1)
+        self.assertEqual([v for o, v in a.tmux.sets if o == app.ALERT_OPT], [""])
+        shown = [v for o, v in a.tmux.sets if o == app.STATUS_OPT]
+        self.assertEqual([v.split("♥ ")[1].split("s")[0] for v in shown], ["0", "10", "20"] * 2)
+        a.tmux.sets.clear()
+        a.tmux.fail = True
+        eng.pause("test")
+        a.update_status()  # not shown, so not remembered
+        a.tmux.fail = False
+        a.update_status()
+        self.assertIn("PAUSED", dict(a.tmux.sets)[app.STATUS_OPT])
+        self.assertEqual(dict(a.tmux.sets)[app.ALERT_OPT], "1")
+
     def test_benign_repeats_are_skipped_without_tripping(self):
         """server-mail: a new snap unit, judged benign three times, tripped the breaker two
         minutes into the run, and every later action would have waited for approval."""
