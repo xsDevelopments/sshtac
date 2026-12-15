@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -76,16 +77,32 @@ class Target:
 class Helper:
     """Runs helper subcommands over SSH. Thread-safe (no shared state)."""
 
+    # ssh exits 255 when it can't connect. Under a brute-force attack sshd's
+    # MaxStartups drops new connections at random, ours included (daedalus).
+    RETRY_DELAYS = (2.0, 5.0)
+
     def __init__(self, target: Target, run_id: str = "", timeout: float = 60.0,
-                 runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run):
+                 runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+                 sleep: Callable[[float], None] = time.sleep):
         self.target = target
         self.run_id = run_id
         self.timeout = timeout
         self._run = runner
+        self._sleep = sleep
 
     def run(self, words: list[str]) -> HelperResult:
         if not is_allowed_words(words):
             raise NotAllowed(f"refusing to send non-allow-listed command: {words!r}")
+        r = self._once(words)
+        for delay in self.RETRY_DELAYS:
+            # Only when nothing came back: the command never ran, so running it again is safe.
+            if r.code != 255 or r.stdout.strip() or "timed out" in r.stderr:
+                break
+            self._sleep(delay)
+            r = self._once(words)
+        return r
+
+    def _once(self, words: list[str]) -> HelperResult:
         try:
             p = self._run(self.target.ssh_argv(words, run_id=self.run_id), capture_output=True,
                           text=True, timeout=self.timeout, stdin=subprocess.DEVNULL)

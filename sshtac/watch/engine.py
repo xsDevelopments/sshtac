@@ -322,7 +322,8 @@ class Engine:
             return f"[sshtac] query rejected: {e}"
         res = self.helper.run(words)
         out = self.redact(res.stdout if res.code == 0 else f"(query failed: {(res.stderr or res.stdout).strip()[:300]})")
-        self.log("query", words=words, code=res.code, chars=len(out))
+        self.log("query", words=words, code=res.code, chars=len(out),
+                 **({"error": (res.stderr or res.stdout).strip()[:300]} if res.code else {}))
         self.notify("dim", f"  query: {' '.join(words)} ({len(out)} chars)")
         return out
 

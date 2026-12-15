@@ -4,6 +4,7 @@ harness, including the prompt-injection fixtures. No network, no tmux."""
 
 import copy
 import json
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -398,6 +399,30 @@ class TestEngine(unittest.TestCase):
             clock.advance(60)
         self.assertTrue(eng.state.breaker)
         self.assertIn("within an hour", eng.state.breaker)
+
+    def test_helper_retries_when_ssh_cannot_connect(self):
+        """daedalus: under attack, sshd's MaxStartups dropped the AI's own queries."""
+        from sshtac.watch.helper import Helper, Target
+
+        def runner(codes):
+            calls = []
+
+            def run(argv, **kw):
+                code, out, err = codes[len(calls)]
+                calls.append(argv)
+                return subprocess.CompletedProcess(argv, code, out, err)
+            return run, calls
+
+        run, calls = runner([(255, "", "Connection closed by 192.0.2.1"), (0, "conns ok\n", "")])
+        h = Helper(Target("192.0.2.1"), runner=run, sleep=lambda s: None)
+        self.assertEqual(h.run(["query", "conns"]).stdout, "conns ok\n")
+        self.assertEqual(len(calls), 2)
+        run, calls = runner([(255, "", "x")] * 3)
+        self.assertEqual(Helper(Target("h"), runner=run, sleep=lambda s: None).run(["query", "conns"]).code, 255)
+        self.assertEqual(len(calls), 3)
+        run, calls = runner([(1, "", "no such user")])
+        Helper(Target("h"), runner=run, sleep=lambda s: None).run(["query", "conns"])
+        self.assertEqual(len(calls), 1)  # the server answered: no retry
 
     def test_a_contained_repeat_is_seen_afresh(self):
         """daedalus: a scanner blocked for an hour came back and its report was skipped as a repeat."""
