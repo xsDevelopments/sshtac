@@ -321,7 +321,7 @@ short rationale, actions and read-only queries. Only these exist:
 
 | Action | Effect |
 |---|---|
-| `block_ip <ip> [ttl]` | nftables drop that expires (default 1 hour). An address the run blocked before gets twice its last block, up to `block_ttl_max` |
+| `block_ip <ip> [ttl]` | nftables drop that expires (default 1 hour). An address the run blocked before gets twice its last block, up to `block_ttl_max`. The profile's `ttl_warble = [min, max]` adds a random number of seconds in that range to each AI block (`[-200, 1000]`: 3600 becomes 3400-4600); `/block` keeps its exact TTL |
 | `unblock_ip <ip>` | remove a block |
 | `kill_pid <pid>` | SIGTERM, then SIGKILL |
 | `revoke_session <user>` | end the user's login sessions |

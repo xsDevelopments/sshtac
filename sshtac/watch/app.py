@@ -130,6 +130,7 @@ EDITABLE = (
     ("poll_interval", "seconds between diagnostic cycles"),
     ("thresholds", "overrides, e.g. SSH_FAIL_PER_IP=5,WEB_5XX=50 (empty = server defaults)"),
     ("block_ttl_default", "seconds"),
+    ("ttl_warble", "min max: seconds added at random to each AI block (0 0 = exact)"),
     ("model", "model ID"),
     ("effort", "low | medium | high | xhigh | max"),
     ("thinking", "adaptive | off"),
@@ -164,6 +165,13 @@ def _set(p: dict[str, Any], field: str, raw: str) -> None:
             if not sep or not v.strip().isdigit():
                 raise P.ProfileError(f"thresholds: expected KEY=number, got {item!r}")
             val[k.strip().upper()] = int(v)
+    elif field == "ttl_warble":
+        try:
+            val = [int(x) for x in raw.replace(",", " ").split()]
+        except ValueError:
+            val = []
+        if len(val) != 2:
+            raise P.ProfileError("ttl_warble: expected two whole numbers, min and max, e.g. -200 1000")
     elif isinstance(old, bool):
         val = raw.strip().lower() in ("1", "true", "yes", "on")
     elif isinstance(old, int):
@@ -182,6 +190,8 @@ def _set(p: dict[str, Any], field: str, raw: str) -> None:
 
 
 def _show(v: Any) -> str:
+    if isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) for x in v):
+        return f"{v[0]} {v[1]}"
     if isinstance(v, dict):
         return ", ".join(f"{k}={x}" for k, x in v.items()) or "(server defaults)"
     if isinstance(v, str):

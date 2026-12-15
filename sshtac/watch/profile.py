@@ -70,6 +70,9 @@ DEFAULTS: dict[str, Any] = {
     "block_ttl_default": 3600,
     "block_ttl_min": 60,
     "block_ttl_max": 86400,
+    # [min, max] seconds added at random to each block the AI makes, so an attacker
+    # can't time its return to the second. [0, 0] = exact TTLs.
+    "ttl_warble": [0, 0],
     "never_block": [],  # added to the server's list for this run
     "circuit_breaker": {
         "max_actions_per_hour": 10,
@@ -118,6 +121,9 @@ def _check_types(data: dict[str, Any], base: dict[str, Any], where: str = "") ->
             if not isinstance(v, dict):
                 raise ProfileError(f"{path} must be a table")
             _check_types(v, want, path + ".")
+        elif k == "ttl_warble":
+            if not isinstance(v, list) or len(v) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in v):
+                raise ProfileError(f"{path} must be [min, max]: two whole numbers of seconds")
         elif isinstance(want, list):
             if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
                 raise ProfileError(f"{path} must be a list of strings")
@@ -187,6 +193,9 @@ def validate(data: dict[str, Any]) -> dict[str, Any]:
             raise ProfileError(f'policy.{verb} must be "auto" or "approve"')
     if not 1 <= p["block_ttl_min"] <= p["block_ttl_default"] <= p["block_ttl_max"] <= 30 * 86400:
         raise ProfileError("need 1 <= block_ttl_min <= block_ttl_default <= block_ttl_max <= 30 days")
+    lo, hi = p["ttl_warble"]
+    if not -32768 <= lo <= hi <= 32767:
+        raise ProfileError("ttl_warble must be [min, max] with -32768 <= min <= max <= 32767")
     for entry in p["never_block"]:
         try:
             ipaddress.ip_network(entry, strict=False)

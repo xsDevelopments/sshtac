@@ -88,6 +88,11 @@ class TestProfiles(unittest.TestCase):
             ({"thinking": "off", "effort": "max"}, "thinking"),
             ({"block_ttl_default": 10}, "block_ttl"),
             ({"never_block": ["not-an-ip"]}, "never_block"),
+            ({"ttl_warble": [1000, -200]}, "ttl_warble"),
+            ({"ttl_warble": [-40000, 0]}, "ttl_warble"),
+            ({"ttl_warble": [0, 32768]}, "ttl_warble"),
+            ({"ttl_warble": [5]}, "ttl_warble"),
+            ({"ttl_warble": ["-200", "1000"]}, "ttl_warble"),
             ({"spend_ceiling_usd": 0}, "spend_ceiling"),
             ({"model": "claude-unknown-9"}, "pricing"),
             ({"name": "Bad Name"}, "name"),
@@ -99,9 +104,21 @@ class TestProfiles(unittest.TestCase):
                     P.validate({**base, **over})
                 self.assertIn(needle, str(cm.exception))
 
+    def test_launcher_reads_ttl_warble(self):
+        from sshtac.watch.app import _set, _show
+
+        p = profile()
+        _set(p, "ttl_warble", "-200 1000")
+        self.assertEqual(p["ttl_warble"], [-200, 1000])
+        _set(p, "ttl_warble", "-5,5")
+        self.assertEqual(_show(p["ttl_warble"]), "-5 5")
+        for bad in ("100", "a b", "1 2 3"):
+            with self.assertRaises(P.ProfileError):
+                _set(p, "ttl_warble", bad)
+
     def test_save_and_reload(self):
         with tempfile.TemporaryDirectory() as d:
-            p = profile(name="mine", objectives='quote " and\nnewline')
+            p = profile(name="mine", objectives='quote " and\nnewline', ttl_warble=[-200, 1000])
             path = P.save(p, Path(d))
             self.assertEqual(P.load(str(path)), p)
 
@@ -455,6 +472,26 @@ class TestEngine(unittest.TestCase):
         eng.operator_action("unblock_ip", ["198.51.100.7"])  # a human unblock starts it over
         eng.handle_delta(report(body.format(99), rid="bbbb0000"))
         self.assertEqual(log.of("action_executed")[-1]["words"][3], "3600")
+
+    def test_ttl_warble(self):
+        eng, log, clock, _ = make_engine(profile(autonomy="auto", ttl_warble=[-200, 1000]))
+        body = "FAKE_VERDICT active_attack\nFAKE_ACTION block_ip 198.51.100.{} 3600\n[ssh_auth]\nfailed logins: 10 from 198.51.100.{}"
+        ttls = set()
+        for i in range(1, 60):
+            eng.handle_delta(report(body.format(i, i), rid=f"aaaa{i:04d}"))
+            ttls.add(int(log.of("action_executed")[-1]["words"][3]))
+            eng.state.executed_at.clear()  # keep under max_actions_per_hour
+        self.assertTrue(all(3400 <= t <= 4600 for t in ttls), ttls)
+        self.assertGreater(len(ttls), 10)  # it does vary
+        eng.operator_action("block_ip", ["192.0.2.50", "600"])
+        self.assertEqual(log.of("action_executed")[-1]["words"][3], "600")  # /block is exact
+        # [0, 0] keeps the TTL as asked; the result stays inside block_ttl_min..max.
+        eng, log, _, _ = make_engine(profile(autonomy="auto"))
+        eng.handle_delta(report(body.format(1, 1)))
+        self.assertEqual(log.of("action_executed")[-1]["words"][3], "3600")
+        eng, log, _, _ = make_engine(profile(autonomy="auto", ttl_warble=[-32768, -32768]))
+        eng.handle_delta(report(body.format(1, 1)))
+        self.assertEqual(log.of("action_executed")[-1]["words"][3], "60")
 
     def test_operator_block_runs_now(self):
         eng, log, _, _ = make_engine(profile(autonomy="propose"))

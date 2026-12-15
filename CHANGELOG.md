@@ -42,6 +42,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 - The terminal window's title shows the server, with `*!*` in front while watch mode needs you.
 - `/block <ip> [ttl]` and `/unblock <ip>` in the control pane run at once. `/note` stays context for the AI's next call, which waits for the next anomaly.
 - An attacker that comes back after its block expires is blocked for twice as long each time, up to `block_ttl_max`.
+- `ttl_warble = [min, max]` in a profile (each -32768 to 32767) varies each AI block by a random number of seconds in that range. The default `[0, 0]` keeps TTLs exact.
 
 ### Changed
 

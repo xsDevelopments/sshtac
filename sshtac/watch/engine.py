@@ -21,6 +21,7 @@ The tmux front end (app.py) and the replay harness (replay.py) both drive this.
 from __future__ import annotations
 
 import collections
+import random
 import shlex
 import subprocess
 import threading
@@ -108,6 +109,7 @@ class Engine:
         self.notify = notify
         self.clock = clock
         self.pager = pager or _run_pager
+        self.rng = random.Random()
         self.parser = DeltaParser()
         self.state = EngineState(autonomy=resolved["autonomy"])
         self.held: dict[str, Held] = {}
@@ -349,6 +351,11 @@ class Engine:
                 self.notify("dim", f"  {words[2]} was blocked before ({prior['action_id']}): {words[3]}s → {ttl}s")
                 reason = f"{reason} [ttl {words[3]}s → {ttl}s: blocked before by {prior['action_id']}]"
                 words = [*words[:3], str(ttl)]
+        lo, hi = self.p["ttl_warble"]
+        if verb == "block_ip" and (lo or hi):
+            # The operator's /block keeps its exact TTL; this is only for the AI's blocks.
+            ttl = int(words[3]) + self.rng.randint(lo, hi)
+            words = [*words[:3], str(min(max(ttl, self.rules.ttl_min), self.rules.ttl_max))]
         policy = self.p["policy"][str(verb)]
         with self._lock:
             autonomy, paused, breaker = self.state.autonomy, self.state.paused, self.state.breaker

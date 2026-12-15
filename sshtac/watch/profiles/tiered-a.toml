@@ -11,6 +11,8 @@ max_output_tokens = 2000
 max_query_rounds = 3
 poll_interval = 30
 block_ttl_default = 3600
+# Seconds added at random to each AI block: [-200, 1000] turns 3600 into 3400-4600.
+ttl_warble = [0, 0]
 spend_ceiling_usd = 5.0
 duration_hours = 0.0         # 0 = until stopped
 objectives = """
