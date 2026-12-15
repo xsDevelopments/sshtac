@@ -42,7 +42,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # Paths. Module constants, not env vars: tests patch them, and nothing a caller
 # sends can move them.

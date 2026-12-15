@@ -623,6 +623,11 @@ class TestDiagnosticWeb(unittest.TestCase):
                 self.assertEqual(conf.read_text(), f"# a comment\n{want}\nquery_max_lines = 200\n")
         self.assertEqual(new.removeprefix("web_logs = "), load_agent().DEFAULT_AGENT_CONF["web_logs"])
 
+    def test_server_and_client_versions_match(self):
+        from sshtac import __version__
+
+        self.assertEqual(load_agent().VERSION, __version__)
+
     def test_per_site_logs_are_found_the_same_way_by_both_programs(self):
         agent = load_agent()
         with tempfile.TemporaryDirectory() as d:
