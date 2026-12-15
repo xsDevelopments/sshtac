@@ -1,4 +1,4 @@
-# sshtac — the tmux AI companion for SSH work
+# sshtac — the SSH Terminal Agent Companion using tmux
 
 sshtac puts an AI assistant (Claude) next to your shell or SSH session in tmux. You send it terminal
 output when you choose; it explains what it sees and proposes **one command at a time**.
