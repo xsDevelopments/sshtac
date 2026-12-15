@@ -28,7 +28,7 @@ from sshtac import __version__, clipboard, ipc, llm, policy, runtime
 from sshtac.audit import AuditLog
 from sshtac.config import Config
 from sshtac.executor import assess, auto_blockers
-from sshtac.marks import Mark, capture_range, mark_at
+from sshtac.marks import Mark, capture_range, mark_at, marked_line
 from sshtac.pipeline import SOURCES, redact, redact_session_secrets, strip
 from sshtac.tmuxctl import Tmux, TmuxError
 from sshtac.ui import ChatUI
@@ -687,11 +687,16 @@ class Core:
         if alt:
             notes.append("a full-screen program is running; capturing its screen only")
         with self._lock:
-            rng = capture_range(self.mark, state)
+            mark = self.mark
+        at = None if alt else marked_line(mark, state)
+        now = self.tmux.capture(pane, at, at).rstrip("\n") if at is not None else None
+        here = self.tmux.capture(pane, state.cursor_y, state.cursor_y) if advance and not alt else ""
+        with self._lock:
+            rng = capture_range(self.mark, state, now if self.mark is mark else None)
             # Advance the mark to the current (cursor) line; it is included
             # again next time so the prompt + next command give context.
             if advance:
-                self.mark = mark_at(state)
+                self.mark = mark_at(state, here)
         if rng.note:
             notes.append(rng.note)
         text = self.tmux.capture(pane, rng.start, rng.end)
@@ -872,13 +877,14 @@ class Core:
     # ---------------------------------------------------------------- clipboard
 
     def _copy(self, what: str) -> dict[str, Any]:
+        note = None
         if what == "reply":
             with self._lock:
                 text = self.last_reply
             label = "the AI's last reply"
         else:
             try:
-                text, _ = self._capture_results(advance=False)
+                text, note = self._capture_results(advance=False)
             except (TmuxError, RuntimeError) as e:
                 return {"ok": False, "error": str(e)}
             label = "shell output since your last command"
@@ -901,6 +907,8 @@ class Core:
             where = "tmux's buffer and, if your terminal supports OSC 52, the clipboard"
         lines = text.count("\n") + 1
         self.ui.say(f"[copy] {label} ({lines} line{'s' * (lines != 1)}) → {where}", "cyan", trusted=True)
+        if note:
+            self.ui.say(f"[copy] note: {note}", "dim", trusted=True)
         return {"ok": True}
 
     def _offer(self, proposal: llm.Proposal, auto_run: AutoRun | None = None) -> None:
@@ -943,9 +951,11 @@ class Core:
             self._stop_auto("the execute pane is not connected")
 
     def _do_mark(self, quiet: bool = False) -> None:
-        state, _, _ = self.tmux.pane_state(self._shell_pane())
+        pane = self._shell_pane()
+        state, _, alt = self.tmux.pane_state(pane)
+        here = "" if alt else self.tmux.capture(pane, state.cursor_y, state.cursor_y)
         with self._lock:
-            self.mark = mark_at(state)
+            self.mark = mark_at(state, here)
         if not quiet:
             self.ui.say(f"results mark set at line {self.mark.line}", "dim", trusted=True)
 

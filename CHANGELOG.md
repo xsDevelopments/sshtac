@@ -57,6 +57,10 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
   your binding wins. The watch key stays unbound, and sshtac says so at start.
 - The chat's `/help` lists the watch keys and commands.
 
+### Fixed
+
+- After `clear`, copying or sending new shell output could give only its last line, or miss its start.
+
 ### Deviations from the 0.4.0 spec
 
 - **Profiles are TOML, not YAML.** That's the repo's config format, and it needs no new

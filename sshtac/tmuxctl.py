@@ -80,11 +80,11 @@ class Tmux:
     def pane_state(self, pane: str) -> tuple[PaneState, bool, bool]:
         """(state, pane_dead, alternate_on)."""
         out = self.display(
-            pane, "#{history_size} #{cursor_y} #{history_limit} #{pane_dead} #{alternate_on}"
+            pane, "#{history_size} #{cursor_y} #{history_limit} #{pane_dead} #{alternate_on} #{pane_width}"
         )
         try:
-            h, y, lim, dead, alt = out.split()
-            return PaneState(int(h), int(y), int(lim)), dead == "1", alt == "1"
+            h, y, lim, dead, alt, width = out.split()
+            return PaneState(int(h), int(y), int(lim), int(width)), dead == "1", alt == "1"
         except ValueError:
             raise TmuxError(f"unexpected pane state {out!r} for {pane}") from None
 
