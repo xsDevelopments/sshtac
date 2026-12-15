@@ -41,6 +41,7 @@ See the README's "Watch mode" section and `sysx-sentry/README.md`.
 - The status line shows watch mode's state in every window, in red while something needs you.
 - The terminal window's title shows the server, with `*!*` in front while watch mode needs you.
 - `/block <ip> [ttl]` and `/unblock <ip>` in the control pane run at once. `/note` stays context for the AI's next call, which waits for the next anomaly.
+- An attacker that comes back after its block expires is blocked for twice as long each time, up to `block_ttl_max`.
 
 ### Changed
 

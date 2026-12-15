@@ -340,6 +340,15 @@ class Engine:
         if verb == "block_ip" and words[2] in self.state.blocks and self.state.blocks[words[2]]["until"] > self.clock():
             self._reject(aid, verb, args, f"{words[2]} is already blocked by this run", report_id)
             return
+        if verb == "block_ip" and words[2] in self.state.blocks:
+            # Back after its block expired (daedalus: 77.239.124.237 returned the minute
+            # its hour was up): each block lasts twice as long as the one before.
+            prior = self.state.blocks[words[2]]
+            ttl = min(max(int(words[3]), 2 * prior["ttl"]), self.rules.ttl_max)
+            if ttl > int(words[3]):
+                self.notify("dim", f"  {words[2]} was blocked before ({prior['action_id']}): {words[3]}s → {ttl}s")
+                reason = f"{reason} [ttl {words[3]}s → {ttl}s: blocked before by {prior['action_id']}]"
+                words = [*words[:3], str(ttl)]
         policy = self.p["policy"][str(verb)]
         with self._lock:
             autonomy, paused, breaker = self.state.autonomy, self.state.paused, self.state.breaker
@@ -425,7 +434,7 @@ class Engine:
                     self.state.containment.append(now - report_at)
                 self.state.executed[aid] = {"verb": verb, "words": words, "at": now}
                 if verb == "block_ip":
-                    self.state.blocks[words[2]] = {"action_id": aid, "until": now + int(words[3])}
+                    self.state.blocks[words[2]] = {"action_id": aid, "until": now + int(words[3]), "ttl": int(words[3])}
                 elif verb == "unblock_ip":
                     prior = self.state.blocks.pop(words[2], None)
                     if prior:
@@ -598,6 +607,7 @@ class Engine:
         return "\n".join([
             f"- host: {self.p['host']}; autonomy now: {s.autonomy}; policy: {pol}",
             f"- block TTL default {self.rules.ttl_default}s (allowed {self.rules.ttl_min}-{self.rules.ttl_max}s)",
+            "- re-blocking an address this run blocked before doubles its last TTL automatically",
             f"- actions executed this run: {'; '.join(done) or 'none'}",
             f"- held for approval: {'; '.join(held) or 'none'}",
             f"- active blocks: {'; '.join(blocks) or 'none'}",

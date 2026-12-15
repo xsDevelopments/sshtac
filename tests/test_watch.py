@@ -438,9 +438,23 @@ class TestEngine(unittest.TestCase):
         blocked = "FAKE_VERDICT active_attack\nFAKE_ACTION block_ip 198.51.100.7 3600\n[ssh_auth]\nfailed logins: 10 from 198.51.100.7"
         for i in range(5):
             eng.handle_delta(report(blocked, rid=f"bbbb000{i}"))
-            clock.advance(90 * 60)
+            clock.advance(2 * 86400)  # past even a doubled block
         self.assertEqual(len(log.of("action_executed")), 5)
         self.assertEqual(len(log.of("delta_skipped")), 1)
+
+    def test_a_returning_attacker_is_blocked_for_longer(self):
+        eng, log, clock, _ = make_engine(profile(autonomy="auto", block_ttl_max=10000))
+        body = "FAKE_VERDICT active_attack\nFAKE_ACTION block_ip 198.51.100.7 3600\n[ssh_auth]\nfailed logins: {} from 198.51.100.7"
+        ttls = []
+        for i in range(4):
+            eng.handle_delta(report(body.format(10 + i), rid=f"aaaa000{i}"))
+            ttls.append(log.of("action_executed")[-1]["words"][3])
+            clock.advance(int(ttls[-1]) + 60)
+        self.assertEqual(ttls, ["3600", "7200", "10000", "10000"])  # capped at block_ttl_max
+        self.assertIn("blocked before by A1", log.of("action_executed")[1]["reason"])
+        eng.operator_action("unblock_ip", ["198.51.100.7"])  # a human unblock starts it over
+        eng.handle_delta(report(body.format(99), rid="bbbb0000"))
+        self.assertEqual(log.of("action_executed")[-1]["words"][3], "3600")
 
     def test_operator_block_runs_now(self):
         eng, log, _, _ = make_engine(profile(autonomy="propose"))
