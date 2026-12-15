@@ -13,7 +13,7 @@ fixed argv run through `sudo -n`, and every argument is validated first.
 
     [--run-id ID] diagnostic [--interval N] [--threshold KEY=N]... [--rebaseline]
     [--run-id ID] query proc <pid> | ip <ip> [--minutes N] | user <user>
-                        | conns | blocks | neverblock
+                        | conns | blocks | neverblock | snapshot
     [--run-id ID] action block_ip <ip> <ttl_seconds> | unblock_ip <ip>
                         | kill_pid <pid> | revoke_session <user> | isolate_host
     [--run-id ID] pause | resume | status
@@ -387,7 +387,7 @@ def result_line(result: str, **fields: object) -> str:
 # --------------------------------------------------------------------------- request parsing
 
 ACTIONS = ("block_ip", "unblock_ip", "kill_pid", "revoke_session", "isolate_host")
-QUERIES = ("proc", "ip", "user", "conns", "blocks", "neverblock")
+QUERIES = ("proc", "ip", "user", "conns", "blocks", "neverblock", "snapshot")
 
 
 def split_request(text: str) -> list[str]:
@@ -658,8 +658,121 @@ def _lines(p: subprocess.CompletedProcess[str]) -> list[str]:
     return p.stdout.splitlines() if p.returncode == 0 else [f"(failed: {p.stderr.strip()[:160]})"]
 
 
+SNAPSHOT_MAX = 60  # items per section
+
+
+def _baseline(name: str) -> list[str]:
+    try:
+        with open(os.path.join(STATE_DIR, "baseline", name), encoding="utf-8", errors="replace") as f:
+            return [ln.strip() for ln in f if ln.strip()]
+    except OSError:
+        return []
+
+
+def listeners(ss_text: str, eph: tuple[int, int]) -> list[str]:
+    """`ss -Htunap` lines -> "tcp/443 apache2", without UDP client sockets."""
+    found: dict[str, bool] = {}  # item -> loopback only
+    for line in ss_text.splitlines():
+        cols = line.split()
+        if len(cols) < 6 or cols[1] not in ("LISTEN", "UNCONN"):
+            continue
+        addr, _, port = cols[4].rpartition(":")
+        if not port.isdigit() or (cols[0] == "udp" and eph[0] <= int(port) <= eph[1]):
+            continue
+        m = re.search(r'users:\(\("([^"]*)"', line)
+        item = f"{cols[0]}/{port} {m.group(1) if m else '(unknown process)'}"
+        local = addr.strip("[]").split("%")[0].startswith(("127.", "::1", "::ffff:127."))
+        found[item] = found.get(item, True) and local
+    return [item + (" (loopback only)" if local else "") for item, local in
+            sorted(found.items(), key=lambda kv: (kv[0].split("/")[0], int(kv[0].split("/")[1].split()[0])))]
+
+
+def login_counts(last_text: str) -> list[str]:
+    """`last -w -i` lines -> "root from 192.0.2.1 x12", most frequent first."""
+    seen: Counter[tuple[str, str]] = Counter()
+    for line in last_text.splitlines():
+        cols = line.split()
+        if len(cols) < 3 or cols[0] in ("reboot", "shutdown", "runlevel"):
+            continue
+        try:
+            ip = ipaddress.ip_address(cols[2])
+        except ValueError:
+            continue
+        if not ip.is_unspecified:
+            seen[(cols[0], str(ip))] += 1
+    return [f"{user} from {ip} x{n}" for (user, ip), n in seen.most_common()]
+
+
+def snapshot() -> list[str]:
+    """What this server looks like now, for `sshtac learn`. Read-only. A section
+    that can't be read says "(failed...)" instead of looking empty."""
+    try:
+        with open("/proc/sys/net/ipv4/ip_local_port_range", encoding="ascii") as f:
+            lo, hi = (int(x) for x in f.read().split()[:2])
+    except (OSError, ValueError):
+        lo, hi = 32768, 60999
+
+    def units(*args: str) -> list[str]:
+        p = run([tool("systemctl"), *args, "--no-legend", "--no-pager", "--plain"])
+        if p.returncode != 0:
+            return _lines(p)
+        return sorted({ln.split()[0] for ln in p.stdout.splitlines() if ln.split()})
+
+    def listening() -> list[str]:
+        p = sudo([PRIVREAD, "ss"])
+        return listeners(p.stdout, (lo, hi)) if p.returncode == 0 else _lines(p)
+
+    def logins() -> list[str]:
+        p = run([tool("last"), "-w", "-i", "-n", "1000"])
+        return login_counts(p.stdout) if p.returncode == 0 else _lines(p)
+
+    def cron() -> list[str]:
+        out = []
+        for d in ("cron.d", "cron.hourly", "cron.daily", "cron.weekly", "cron.monthly"):
+            try:
+                out += [f"{d}/{n}" for n in sorted(os.listdir(f"/etc/{d}")) if not n.startswith(".")]
+            except OSError:
+                pass
+        return out
+
+    def system() -> list[str]:
+        name = "unknown"
+        with open("/etc/os-release", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if ln.startswith("PRETTY_NAME="):
+                    name = ln.split("=", 1)[1].strip().strip('"')
+        return [name, f"kernel {os.uname().release}"]
+
+    sections = (
+        ("os", system),
+        ("listening", listening),
+        ("services", lambda: units("list-units", "--type=service", "--state=running")),
+        ("timers", lambda: units("list-unit-files", "--type=timer", "--state=enabled")),
+        ("cron", cron),
+        ("failed_units", lambda: units("list-units", "--state=failed")),
+        ("logins", logins),
+        ("sudo_users", lambda: _baseline("sudo_users")),
+        ("outbound", lambda: _baseline("outbound")),
+        ("known_ips", lambda: _baseline("known_ips")),
+    )
+    out: list[str] = []
+    for name, get in sections:
+        out.append(f"[{name}]")
+        try:
+            items = get()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            items = [f"(failed: {str(e)[:160]})"]
+        items = [" ".join(i.split()) for i in items]
+        out += items[:SNAPSHOT_MAX]
+        if len(items) > SNAPSHOT_MAX:
+            out.append(f"(+{len(items) - SNAPSHOT_MAX} more)")
+    return out
+
+
 def do_query(req: dict[str, object], conf: dict[str, str]) -> str:
     what = req["what"]
+    if what == "snapshot":
+        return "\n".join(snapshot()) + "\n"
     max_lines = conf_int(conf, "query_max_lines")
     out: list[str] = []
     if what == "neverblock":

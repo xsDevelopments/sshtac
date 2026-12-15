@@ -57,6 +57,7 @@ ssh -i ~/.ssh/sshtac-agent sysx-agent@server status
 | `query conns` | read | Connection summary, top remote addresses, listening sockets |
 | `query blocks` | read | Active blocks with time left, isolation state |
 | `query neverblock` | read | The effective never-block list (sshtac fetches it at start) |
+| `query snapshot` | read | What runs here normally: services, timers, cron files, listening ports, logins, outbound destinations (for `sshtac learn`) |
 | `action block_ip <ip> <ttl>` | action | nftables drop that expires after `ttl` seconds |
 | `action unblock_ip <ip>` | action | Removes a block |
 | `action kill_pid <pid>` | action | SIGTERM, then SIGKILL after `kill_grace` seconds |
