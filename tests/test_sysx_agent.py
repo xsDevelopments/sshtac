@@ -464,11 +464,11 @@ class TestDiagnosticNewUnits(unittest.TestCase):
         script = r"""
         eval "$(sed -n '/^check_services()/,/^}/p' "$1")"
         BASE=$2/base PREV=$2/prev WORK=$2/work; mkdir -p "$BASE" "$PREV" "$WORK"
-        declare -A T=([FAILED_UNITS]=1)
+        T=(1)  # T[FAILED_UNITS] is T[0] here: macOS has bash 3.2, without declare -A
         FAILED="" UNITS="a b"
         systemctl() { [ "$1" = --failed ] && printf '%s\n' $FAILED; }
         unit_names() { printf '%s\n' $UNITS; }
-        section() { grep '^  ' | tr -d ' ' | paste -sd, ; }
+        section() { grep '^  ' | tr -d ' ' | paste -sd, -; }
         unit_names > "$BASE/units"
         step() { echo "$1:$(check_services)"; }
         step quiet
