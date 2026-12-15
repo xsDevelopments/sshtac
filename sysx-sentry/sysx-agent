@@ -221,7 +221,8 @@ DEFAULT_REDACTIONS: tuple[tuple[str, str, int], ...] = (
     ("bearer_token", r"\bbearer[ \t]+" + _NOT_ALREADY + r"(?P<secret>[A-Za-z0-9._~+/-]{12,}=*)", re.IGNORECASE),
     ("password", r"(?<![A-Za-z0-9])--?(?:password|passwd|pass)(?:=|[ \t]+)" + _NOT_ALREADY
      + r"(?P<secret>\"[^\"\n]*\"|'[^'\n]*'|[^\s'\"]+)", re.IGNORECASE),
-    ("password", r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*?(?:password|passwd|passphrase|pwd)[A-Za-z0-9_.-]*" + _KV, re.IGNORECASE),
+    # sudo logs "PWD=/root": the working directory, not a password.
+    ("password", r"(?<![A-Za-z0-9_.-])(?!(?:OLD)?PWD=/)[A-Za-z0-9_.-]*?(?:password|passwd|passphrase|pwd)[A-Za-z0-9_.-]*" + _KV, re.IGNORECASE),
     ("secret", r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*?(?:secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)"
      r"[A-Za-z0-9_.-]*" + _KV, re.IGNORECASE),
     ("github_token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b", 0),
@@ -233,6 +234,7 @@ ENTROPY_MIN_LEN = 32
 ENTROPY_THRESHOLD = 4.3
 _TOKEN_RE = re.compile(r"(?<![A-Za-z0-9+/=_.~-])[A-Za-z0-9+/=_.~-]{32,}(?![A-Za-z0-9+/=_.~-])")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+_KEY_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=/")
 
 
 def compile_redactions(conf_text: str = "") -> list[tuple[str, re.Pattern[str]]]:
@@ -277,8 +279,8 @@ def redact(text: str, patterns: list[tuple[str, re.Pattern[str]]] | None = None)
 
     def ent(m: re.Match[str]) -> str:
         tok = m.group(0)
-        if tok.startswith(("[REDACTED", "/")) or _HEX_RE.match(tok):
-            return tok  # hex digests (file hashes) and paths are kept
+        if tok.startswith(("[REDACTED", "/")) or _HEX_RE.match(tok) or _KEY_PATH_RE.match(tok):
+            return tok  # hex digests (file hashes) and paths (also sudo's COMMAND=/path) are kept
         if len(tok) >= ENTROPY_MIN_LEN and shannon(tok) >= ENTROPY_THRESHOLD:
             return "[REDACTED:high_entropy]"
         return tok

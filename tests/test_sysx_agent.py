@@ -180,6 +180,13 @@ class TestRedaction(AgentCase):
                 "/usr/local/lib/sysx-agent/sysx-agent-diagnostic.sh running")
         self.assertEqual(self.a.redact(text, self.a.compile_redactions("")), text)
 
+    def test_keeps_sudo_log_fields(self):
+        """sudo's PWD= and COMMAND= were masked, hiding what root ran from the AI."""
+        line = ("sudo[42811]:     root : TTY=pts/0 ; PWD=/root ; USER=sysx-agent ; "
+                "COMMAND=/usr/local/bin/sysx-agent status")
+        self.assertEqual(self.a.redact(line, self.a.compile_redactions("")), line)
+        self.assertNotIn("hunter2", self.a.redact("db_pwd=hunter2 PWD=hunter2", self.a.compile_redactions("")))
+
     def test_config_adds_and_disables(self):
         pats = self.a.compile_redactions("internal\t\\bxs-[A-Za-z0-9]{8}\\b\n-jwt\nbroken\t(\n")
         self.assertIn("[REDACTED:internal]", self.a.redact("id xs-ABCD1234 ok", pats))

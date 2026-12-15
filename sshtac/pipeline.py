@@ -197,6 +197,7 @@ DEFAULT_PATTERNS: tuple[tuple[str, str, int], ...] = (
 _TOKEN_CHARS = r"A-Za-z0-9+/=_.~-"
 _TOKEN_RE = re.compile(rf"(?<![{_TOKEN_CHARS}])[{_TOKEN_CHARS}]{{16,}}(?![{_TOKEN_CHARS}])")
 _HEX_RE = re.compile(r"[0-9a-fA-F]+")
+_KEY_PATH_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*=)((?:/|\./|~/|\.\./).*)")
 
 
 def shannon_entropy(s: str) -> float:
@@ -239,20 +240,26 @@ def redact_high_entropy(text: str, settings: EntropySettings) -> tuple[str, int]
     def repl(m: re.Match[str]) -> str:
         nonlocal count
         tok = m.group()
+        key = _KEY_PATH_RE.fullmatch(tok)  # sudo's COMMAND=/usr/bin/x: judge the path, not the whole
+        if key:
+            return key.group(1) + repl_path(key.group(2))
         if tok.startswith(("/", "./", "~/", "../")):
-            parts = tok.split("/")
-            out = []
-            for p in parts:
-                if settings.is_secret(p):
-                    count += 1
-                    out.append(tag)
-                else:
-                    out.append(p)
-            return "/".join(out)
+            return repl_path(tok)
         if settings.is_secret(tok):
             count += 1
             return tag
         return tok
+
+    def repl_path(tok: str) -> str:
+        nonlocal count
+        out = []
+        for p in tok.split("/"):
+            if settings.is_secret(p):
+                count += 1
+                out.append(tag)
+            else:
+                out.append(p)
+        return "/".join(out)
 
     return _TOKEN_RE.sub(repl, text), count
 
