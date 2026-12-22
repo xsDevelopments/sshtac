@@ -181,6 +181,12 @@ class TestWatchEndToEnd(unittest.TestCase):
         # Typing in the control pane while paused is fine; /resume resumes.
         tmux("send-keys", "-t", ctl, "/resume", "Enter")
         self.assertTrue(wait_for(lambda: "resume" in self.calls()))
+        # /ask answers in the control pane without pausing or running anything.
+        ran = list(self.calls())
+        tmux("send-keys", "-t", ctl, "/ask how is it going?", "Enter")
+        self.assertTrue(wait_for(lambda: "scripted briefing for: how is it going?" in pane_text(ctl)), pane_text(ctl))
+        self.assertNotIn("PAUSED", self.opt("@sshtac_watch_status"))
+        self.assertEqual([c for c in self.calls() if c.startswith("action")], [c for c in ran if c.startswith("action")])
 
         # Ctrl+F9: stop, summary, saved run.
         sshtac("_watch-key", "stop", "--session", SESSION)
@@ -200,8 +206,57 @@ class TestWatchEndToEnd(unittest.TestCase):
         audit = sorted((self.state / "sshtac").glob("audit-sshtac-local-watch-*.jsonl"))
         self.assertTrue(audit)
         kinds = [json.loads(l)["event"] for l in audit[-1].read_text().splitlines()]
-        for kind in ("run_start", "delta_report", "verdict", "action_executed", "action_held", "paused", "run_end"):
+        for kind in ("run_start", "delta_report", "verdict", "action_executed", "action_held", "paused", "ask", "answer", "run_end"):
             self.assertIn(kind, kinds)
+
+    def test_start_without_the_form(self):
+        r = sshtac("watch", "start", "--all")  # no profile: never guessed
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(sshtac("watch", "start", "--profile", "nope", "--all").returncode, 1)
+        self.assertEqual(sshtac("watch", "start", "--profile", "fake", "--session", "nope").returncode, 1)
+        self.assertEqual(self.opt("@sshtac_watch_window"), "")
+
+        r = sshtac("watch", "start", "--profile", "fake", "--all")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        win = self.opt("@sshtac_watch_window")
+        self.assertTrue(wait_for(lambda: len(tmux("list-panes", "-t", win, "-F", "#{pane_id}").split()) == 3))
+        # A second start leaves the running one alone.
+        r = sshtac("watch", "start", "--profile", "fake", "--session", SESSION)
+        self.assertIn("already open", r.stdout)
+        self.assertEqual(self.opt("@sshtac_watch_window"), win)
+        sshtac("_watch-key", "stop", "--session", SESSION)
+        self.assertTrue(wait_for(lambda: "stopped" in self.opt("@sshtac_watch_status")))
+        tmux("kill-window", "-t", win)
+        tmux("set-option", "-u", "-t", f"={SESSION}:", "@sshtac_watch_window")
+
+
+class TestStartNow(unittest.TestCase):
+    """The unattended start: retries the connection, then falls back to the form."""
+
+    def launcher(self, name="sentry-test"):
+        from unittest import mock
+
+        from sshtac.watch import app
+
+        self.said = []
+        ui = mock.Mock()
+        ui.say = lambda text, *a, **k: self.said.append(text)
+        return app.Launcher(ui, "web.example.com", name)
+
+    def test_retries_then_starts(self):
+        la = self.launcher("bedding-in")
+        answers = iter([False, True])
+        p = la.start_now(lambda p: next(answers), wait=0)
+        self.assertEqual(p["name"], "bedding-in")
+        la.ui.read_line.assert_not_called()
+
+    def test_gives_up_to_the_form(self):
+        la = self.launcher("bedding-in")
+        self.assertIsNone(la.start_now(lambda p: False, wait=0))
+        self.assertIn("did not start by itself", self.said[-1])
+
+    def test_bad_profile_goes_to_the_form(self):
+        self.assertIsNone(self.launcher("no-such-profile").start_now(lambda p: True, wait=0))
 
 
 if __name__ == "__main__":

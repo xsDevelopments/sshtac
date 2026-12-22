@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2: Ask watch mode
+
+- `/ask [question]` in the watch control pane gets a plain-English briefing from the AI, like a sysadmin catching up a colleague: what happened, what's still in effect, and what needs you. With no question, it gives a general briefing. It answers from the run's verdicts, actions, blocks, held items and latest report. It can't take actions, doesn't pause the run, and counts toward the spend ceiling.
+- `sshtac watch start --profile NAME` starts watch mode in a running session (`--session S`) or in all of them
+  (`--all`) without the form, e.g. after a restart. It still tests the connection first, and shows the form if that
+  fails.
+- `sshtac learn` says when each user and address last logged in, latest first, and that these logins succeeded and can
+  be from any time. The dates need the new `sysx-agent` on the server.
+
 ## 0.4.1: Web logs
 
 - The web check finds per-site logs in `/var/log/apache2/`, `/var/log/nginx/` and `/var/log/httpd/` by itself, reads

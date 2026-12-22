@@ -76,8 +76,10 @@ def _window_alive(tmux: Tmux, window: str | None) -> bool:
 
 # ============================================================================ key handler
 
-def key(session: str, cfg: Config, action: str, profile: str | None = None) -> int:
-    """`sshtac _watch-key --session S <action>`: what the F9 family of keys does."""
+def key(session: str, cfg: Config, action: str, profile: str | None = None, start: bool = False) -> int:
+    """`sshtac _watch-key --session S <action>`: what the F9 family of keys does.
+
+    start: open a new watch window that starts `profile` without asking."""
     tmux = Tmux(cfg.tmux_socket)
     runtime.check_session_name(session)
     win = tmux.get_option(session, WINDOW_OPT)
@@ -95,6 +97,8 @@ def key(session: str, cfg: Config, action: str, profile: str | None = None) -> i
         argv = tac_argv() + ["--socket", cfg.tmux_socket, "_watch-engine", "--session", session]
         if profile:
             argv += ["--profile", profile]
+            if start:
+                argv.append("--start")
         out = tmux.run("new-window", "-t", f"={session}:", "-n", WINDOW_NAME, "-P", "-F", "#{window_id}",
                        *_pane_env_args({}), *argv).strip()
         tmux.set_option(session, WINDOW_OPT, out)
@@ -113,6 +117,24 @@ def key(session: str, cfg: Config, action: str, profile: str | None = None) -> i
     if reply.get("message"):
         tmux.display_message(f"={session}:", f"watch: {reply['message']}")
     return 0 if reply.get("ok") else 1
+
+
+def start_all(sessions: list[str], cfg: Config, profile: str, gap: float = 3.0) -> int:
+    """`sshtac watch start`: start watch mode in running sessions, without the form.
+
+    A session whose watch window is already open is left alone."""
+    tmux = Tmux(cfg.tmux_socket)
+    started = 0
+    for session in sessions:
+        if _window_alive(tmux, tmux.get_option(session, WINDOW_OPT)):
+            print(f"{session}: its watch window is already open, left alone")
+            continue
+        if started:
+            time.sleep(gap)  # not every connection at once: they may share a jump host
+        key(session, cfg, "open", profile, start=True)
+        started += 1
+        print(f"{session}: starting with profile {profile}", flush=True)
+    return 0
 
 
 # ============================================================================ launcher
@@ -225,7 +247,7 @@ class Launcher:
             except P.ProfileError as e:
                 self.say(str(e), "red")
 
-    def render(self, p: dict[str, Any]) -> None:
+    def render(self, p: dict[str, Any], menu: bool = True) -> None:
         host = p["host"] or f"{self.session_host or '?'} (this session)"
         self.say("─" * 60, "dim")
         self.say(f"WATCH MODE — profile {p['name']}" + (f": {p['description']}" if p["description"] else ""), "bold")
@@ -233,8 +255,9 @@ class Launcher:
             val = host if field == "host" else _show(_get(p, field))
             colour = "boldyellow" if field == "autonomy" else None
             self.say(f" {i:2d}  {field:<40} {val}", colour)
-        self.say("Enter = start (after a connection test) · <number> = edit · s = save as profile · "
-                 "p = other profile · t = test connection · q = cancel", "dim")
+        if menu:
+            self.say("Enter = start (after a connection test) · <number> = edit · s = save as profile · "
+                     "p = other profile · t = test connection · q = cancel", "dim")
 
     def edit(self, p: dict[str, Any], field: str, hint: str) -> None:
         self.say(f"{field} ({hint}). Current: {_show(_get(p, field))}", "dim")
@@ -263,7 +286,29 @@ class Launcher:
         p.clear()
         p.update(trial)
 
-    def run(self, test: "callable") -> dict[str, Any] | None:
+    def start_now(self, test: "callable", tries: int = 3, wait: float = 10.0) -> dict[str, Any] | None:
+        """The profile as saved, once the connection test passes. None: show the form."""
+        try:
+            p = P.load(self.name)
+            self.render(p, menu=False)
+            P.resolve(p, self.session_host)
+        except P.ProfileError as e:
+            self.say(str(e), "red")
+            return None
+        for left in range(tries - 1, -1, -1):
+            if test(p):
+                return p
+            if left:
+                self.say(f"trying again in {wait:.0f} s", "dim")
+                time.sleep(wait)
+        self.say("Watch mode did not start by itself. You can start it here.", "boldyellow")
+        return None
+
+    def run(self, test: "callable", start: bool = False) -> dict[str, Any] | None:
+        if start:
+            p = self.start_now(test)
+            if p is not None:
+                return p
         p = self.pick_profile()
         while True:
             self.render(p)
@@ -311,7 +356,8 @@ class Launcher:
 class WatchApp:
     """The control pane process: launcher, then engine + control prompt."""
 
-    def __init__(self, session: str, cfg: Config, profile_name: str | None):
+    def __init__(self, session: str, cfg: Config, profile_name: str | None, start: bool = False):
+        self.start = start  # skip the form
         self.session = runtime.check_session_name(session)
         self.cfg = cfg
         self.tmux = Tmux(cfg.tmux_socket)
@@ -328,6 +374,7 @@ class WatchApp:
         self.stopping = threading.Event()
         self._shown: dict[str, str] = {}  # tmux option -> the value last set
         self._show_lock = threading.Lock()
+        self._asking = threading.Lock()  # one /ask at a time
 
     # ------------------------------------------------------------------ helpers
 
@@ -435,7 +482,7 @@ class WatchApp:
         self.say("sshtac watch mode — F9 switches windows · Shift+F9 pause/resume · Ctrl+F9 stop", "bold")
         launcher = Launcher(self.ui, self.session_host(), self.profile_name)
         try:
-            p = launcher.run(self.test_connection)
+            p = launcher.run(self.test_connection, start=self.start)
         except (EOFError, KeyboardInterrupt):
             p = None
         if p is None:
@@ -577,7 +624,9 @@ class WatchApp:
             if not line:
                 continue
             cmd, _, rest = line.partition(" ")
-            if cmd == "/note":
+            if cmd == "/ask":
+                self.ask(rest)
+            elif cmd == "/note":
                 self.say(eng.add_note(rest), "green")
             elif cmd in ("/block", "/unblock"):
                 self.say(eng.operator_action(cmd[1:] + "_ip", rest.split()), "green")
@@ -599,12 +648,33 @@ class WatchApp:
             elif cmd == "/stop":
                 self.stop("/stop")  # the next Enter closes the window
             elif cmd in ("/help", "/?"):
-                self.say("/block <ip> [ttl] /unblock <ip>: run now · /note <text>: context for the next AI "
+                self.say("/ask [question]: a plain-English briefing from the AI (it takes no action) · "
+                         "/block <ip> [ttl] /unblock <ip>: run now · /note <text>: context for the next AI "
                          "call, not a command (/note reversed A3 marks a false positive) · /pause /resume · /approve [id] /reject [id] (or F8/F12) · /status · "
                          "/breaker reset · /stop (or Ctrl+F9). F9 switches to your shell window.", "dim")
             else:
                 self.say(eng.pause("you typed in the control pane") + ". Use /note to add context without pausing.",
                          "yellow")
+
+    def ask(self, question: str) -> None:
+        """/ask: answered in the background, so the prompt stays usable meanwhile."""
+        eng = self.engine
+        assert eng is not None
+        if not self._asking.acquire(blocking=False):
+            self.say("still answering the last /ask", "dim")
+            return
+        self.say("asking the AI… (the run carries on; the answer appears here)", "dim")
+
+        def work() -> None:
+            try:
+                ok, text = eng.ask(question)
+                # The model has read untrusted reports: shown as untrusted text.
+                self.say(text if ok else f"no answer: {text}", "cyan" if ok else "yellow", trusted=False)
+            finally:
+                self._asking.release()
+                self.update_status()
+
+        threading.Thread(target=work, name="watch-ask", daemon=True).start()
 
     # ------------------------------------------------------------------ outputs
 
@@ -672,10 +742,10 @@ class WatchApp:
             pass
 
 
-def engine_main(session: str, cfg: Config, profile: str | None) -> int:
+def engine_main(session: str, cfg: Config, profile: str | None, start: bool = False) -> int:
     for var in ("SSHTAC_SSH_ARGV",):
         os.environ.pop(var, None)
-    return WatchApp(session, cfg, profile).run()
+    return WatchApp(session, cfg, profile, start).run()
 
 
 # ============================================================================ diagnostic pane
@@ -802,6 +872,10 @@ def _fmt_event(e: dict[str, Any]) -> tuple[str, str | None] | None:
     if k == "verdict":
         c = {"benign": "green", "suspicious": "yellow", "active_attack": "boldred"}.get(e.get("verdict"), None)
         return f"{ts} VERDICT {e.get('verdict')}: {e.get('rationale')}", c
+    if k == "ask":
+        return f"{ts} YOU ASKED: {e.get('question')}", "bold"
+    if k == "answer":
+        return f"{ts} ANSWER: {e.get('answer')}", "cyan"
     if k == "query":
         return f"{ts}   query: {' '.join(e.get('words') or [])} ({e.get('chars')} chars)", "dim"
     if k == "query_rejected":
