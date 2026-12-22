@@ -18,7 +18,7 @@ sshtac user@your-server                               # or just `sshtac` for a l
 
 Upgrade with `pipx upgrade sshtac` (it picks up each new release). No pipx? `sudo apt install pipx`
 or `brew install pipx`, then `pipx ensurepath`. Without git, install a release's wheel instead:
-`pipx install https://github.com/xsDevelopments/sshtac/releases/download/v0.4.1/sshtac-0.4.1-py3-none-any.whl`.
+`pipx install https://github.com/xsDevelopments/sshtac/releases/download/v0.4.2/sshtac-0.4.2-py3-none-any.whl`.
 
 From source (for development):
 
@@ -65,7 +65,7 @@ Chat commands: `/help`, `/status`, `/sent` (exactly what was last sent to the AI
 (start the next F7 capture from here), `/watch [profile]`, `/briefing`, `/detach`, `/quit`. `/status` also shows the version, the
 auto mode state and how copies reach your clipboard.
 
-The bottom-left corner shows the version (e.g. `sshtac 0.4.1 · sshtac-local`); `sshtac --version` prints
+The bottom-left corner shows the version (e.g. `sshtac 0.4.2 · sshtac-local`); `sshtac --version` prints
 it too, and every audit log records it.
 
 **Naming the AI.** `sshtac --name "HAL (Host Automation & Logging)" user@host` labels the chat pane
@@ -295,7 +295,9 @@ for approval, a tripped circuit breaker, a missed heartbeat, or a pause.
 | Switch between your shell window and the watch window | **F9** |
 | Pause / resume (also sets the server's pause flag) | **Shift+F9**, or `/pause` `/resume` |
 | Stop, and see the run summary | **Ctrl+F9**, or `/stop` |
+| Start without the form, e.g. after a restart | `sshtac watch start --profile NAME --all` in another terminal (or `--session S` for one) |
 | Approve / reject a held action | **F8** / **F12** in the watch window, or `/approve [id]` `/reject [id]` |
+| Get a briefing, as a sysadmin would give it | `/ask` alone, or `/ask anything odd on the web side?`. It answers from the run so far: verdicts, actions, blocks, held items, the latest report. It takes no action and doesn't pause the run. Its cost counts toward the spend ceiling |
 | Tell the AI something (trusted) | `/note IP 203.0.113.7 is our pen tester` (context for its next call, which comes with the next anomaly) |
 | Block or unblock an address yourself, now | `/block 203.0.113.7 [ttl]` `/unblock 203.0.113.7` (the never-block list still applies) |
 | Mark an action as a false positive | `/note reversed A3` (an `unblock_ip` of a run's own block counts too) |

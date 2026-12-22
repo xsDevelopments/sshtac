@@ -39,6 +39,7 @@ from sshtac.watch.validate import Invalid, Rules, check_action, check_query, par
 HEARTBEAT_LOG_EVERY = 10  # log one heartbeat in N (sampled)
 MAX_NOTES = 20
 MAX_SIGNATURES = 1000  # distinct reports the repeat breaker remembers
+RECENT_VERDICTS = 10  # what /ask sees of the run's history
 REPEAT_WINDOW = 3600.0  # repeats this close together trip the breaker; slower ones are only skipped
 
 
@@ -85,6 +86,8 @@ class EngineState:
     last_verdict: str = ""
     last_rationale: str = ""
     last_report: str = ""
+    recent: collections.deque = field(default_factory=lambda: collections.deque(maxlen=RECENT_VERDICTS))
+    asks: int = 0
 
 
 class Engine:
@@ -296,6 +299,8 @@ class Engine:
                 self.state.verdicts[decision.verdict] += 1
                 verdicts.add(decision.verdict)
                 self.state.last_verdict, self.state.last_rationale = decision.verdict, decision.rationale
+                self.state.recent.append({"at": received, "report_id": d.report_id, "what": d.fingerprint,
+                                          "verdict": decision.verdict, "rationale": decision.rationale})
             self.log("verdict", report_id=d.report_id, verdict=decision.verdict, rationale=decision.rationale,
                      actions=decision.actions, queries=decision.queries_run, rounds=decision.rounds,
                      discarded_actions=decision.discarded_actions, served_by=decision.served_by)
@@ -451,7 +456,7 @@ class Engine:
                 self.state.executed_at.append(now)
                 if origin != "operator":
                     self.state.containment.append(now - report_at)
-                self.state.executed[aid] = {"verb": verb, "words": words, "at": now}
+                self.state.executed[aid] = {"verb": verb, "words": words, "at": now, "origin": origin}
                 if verb == "block_ip":
                     self.state.blocks[words[2]] = {"action_id": aid, "until": now + int(words[3]), "ttl": int(words[3])}
                 elif verb == "unblock_ip":
@@ -567,6 +572,76 @@ class Engine:
         self.log("note", text=text, reversed=reversed_id or None)
         self._changed()
         return f"noted{f' ({reversed_id} marked as reversed)' if reversed_id else ''}; it goes with the next AI call"
+
+    def ask(self, question: str) -> tuple[bool, str]:
+        """`/ask`: the operator's question, answered in prose. Nothing it says is run.
+
+        Returns (ok, text): the answer, or why there is none."""
+        question = self.redact(question.strip())[:1000] or \
+            "Brief me: how is everything going, and is there anything I should be concerned about?"
+        with self._lock:
+            if self.state.stopped:
+                return False, "the run has stopped"
+            if self.state.spend >= self.p["spend_ceiling_usd"]:
+                return False, "the spend ceiling is reached: no more AI calls in this run"
+            self.state.asks += 1
+            n = self.state.asks
+            report = self.state.last_report
+        rid = f"ask{n}"
+        self.log("ask", report_id=rid, question=question)
+        try:
+            d = self.agent.ask(question, facts=self.ask_facts(), report=report[:6000], report_id="latest")
+        except Exception as e:
+            from sshtac.llm import describe_error
+
+            err = describe_error(e)
+            self.log("model_error", report_id=rid, error=err)
+            return False, f"model call failed: {err}"
+        self._account(d, rid)
+        if self.state.spend >= self.p["spend_ceiling_usd"]:
+            self.stop("spend ceiling reached")
+        self._changed()
+        if d.error:
+            self.log("model_failed", report_id=rid, error=d.error, refused=d.refused)
+            return False, d.error
+        self.log("answer", report_id=rid, question=question, answer=d.answer, served_by=d.served_by)
+        return True, d.answer
+
+    def ask_facts(self) -> str:
+        """Everything /ask's answer may draw on, as trusted text. The verdict
+        rationales are the model's own words about untrusted reports."""
+        now = self.clock()
+        with self._lock:
+            s = self.state
+            hb = f"{int(now - s.last_heartbeat)}s ago" if s.last_heartbeat else "none yet"
+            state = [f"autonomy {s.autonomy}"]
+            if s.paused:
+                state.append(f"PAUSED ({s.pause_reason})")
+            if s.breaker:
+                state.append(f"CIRCUIT BREAKER TRIPPED ({s.breaker})")
+            if s.heartbeat_alarm:
+                state.append("HEARTBEAT MISSING: the diagnostic loop or connection may be down")
+            recent = [f"{_iso(r['at'])} {r['report_id']} ({r['what']}): {r['verdict']}: {r['rationale'][:600]}"
+                      for r in s.recent]
+            done = [f"{_iso(e['at'])} {aid} ({e.get('origin', '?')}): {' '.join(e['words'][1:])}"
+                    + (" [later reversed]" if aid in s.reversed else "")
+                    for aid, e in list(s.executed.items())[-20:]]
+            notes = list(s.notes[-10:])
+            lines = [
+                f"- now: {_iso(now)}; run {self.run_id} started {_iso(self.started)} "
+                f"({(now - self.started) / 3600:.1f} h ago), profile {self.p['name']}, host {self.p['host']}",
+                f"- state: {'; '.join(state)}; last heartbeat {hb}",
+                f"- anomalies reported: {s.anomalies}; verdicts: "
+                + (", ".join(f"{k} {v}" for k, v in s.verdicts.items()) or "none"),
+                "- actions: " + (", ".join(f"{k} {v}" for k, v in s.counts.items() if v) or "none"),
+                f"- AI spend ${s.spend:.2f} of ${self.p['spend_ceiling_usd']:.2f}",
+                f"- reconnects: {s.reconnects}; breaker trips: {s.breaker_trips}; pauses: {s.pauses}",
+                "- recent verdicts, oldest first:\n" + ("\n".join(f"  {r}" for r in recent) or "  none"),
+                "- actions executed, oldest first:\n" + ("\n".join(f"  {x}" for x in done) or "  none"),
+            ]
+            if notes:
+                lines.append("- operator notes this run:\n" + "\n".join(f"  {x}" for x in notes))
+        return "\n".join(lines) + "\n" + self.context()
 
     def reset_breaker(self) -> str:
         with self._lock:

@@ -194,6 +194,16 @@ class TestServerSnapshot(AgentCase):
                 "reboot system boot 0.0.0.0 Mon\nx tty1 0.0.0.0 Mon\n\nwtmp begins Mon Dec 1\n")
         self.assertEqual(self.a.login_counts(last), ["root from 192.0.2.1 x2", "bob from 192.0.2.9 x1"])
 
+    def test_logins_with_dates_latest_first(self):
+        last = ("root pts/0 198.51.100.7 Wed Dec 16 09:01:02 2026   still logged in\n"
+                "root pts/1 192.0.2.1 Tue Mar  3 09:01:02 2026 - Tue Mar  3 09:05:02 2026  (00:04)\n"
+                "root pts/0 192.0.2.1 Mon Mar  2 09:01:02 2026 - crash  (00:04)\n"
+                "root pts/0 198.51.100.7 Sat Feb 28 09:01:02 2026 - down  (00:04)\n"
+                "old pts/0 192.0.2.1 Wed Dec 31 09:01:02 2025   gone - no logout\n")
+        self.assertEqual(self.a.login_counts(last), [
+            "root from 198.51.100.7 x2 (last 2026-12-16)", "root from 192.0.2.1 x2 (last 2026-03-03)",
+            "old from 192.0.2.1 x1 (last 2025-12-31)"])
+
     def test_a_failed_section_says_so(self):
         with mock.patch.object(self.a, "sudo", side_effect=RuntimeError("no\nsudo")), \
              mock.patch.object(self.a, "run", side_effect=RuntimeError("no tools")):

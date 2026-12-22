@@ -679,6 +679,52 @@ class TestEngine(unittest.TestCase):
         self.assertIn("Waiting for approval: A2 kill_pid 77", briefings[-1])
         self.assertIn("PAUSED", eng.status_line())
 
+    def test_ask_answers_in_prose_from_the_run_facts(self):
+        client = FakeWatchClient()
+        eng, log, _, _ = make_engine(client=client)
+        eng.handle_delta(report("FAKE_VERDICT active_attack\nFAKE_ACTION block_ip 198.51.100.9 600"))
+        eng.add_note("IP 203.0.113.7 is our pen tester")
+        spend, calls = eng.state.spend, list(eng.helper.calls)
+        ok, text = eng.ask("Anything I should be concerned about?")
+        self.assertTrue(ok)
+        self.assertEqual(text, "scripted briefing for: Anything I should be concerned about?")
+        req = client.requests[-1]
+        self.assertNotIn("format", req["output_config"])  # prose, not the decision schema
+        self.assertIn("sysadmin", req["system"][0]["text"])
+        body = req["messages"][0]["content"]
+        for needle in ("abcd1234", "active_attack", "A1 (auto): block_ip 198.51.100.9 600",
+                       "active blocks: 198.51.100.9", "our pen tester", "<untrusted_delta_report"):
+            self.assertIn(needle, body)
+        # The report's FAKE_ACTION is not acted on again: /ask never runs anything.
+        self.assertEqual(eng.helper.calls, calls)
+        self.assertGreater(eng.state.spend, spend)
+        self.assertEqual([e["question"] for e in log.of("ask")], ["Anything I should be concerned about?"])
+        self.assertEqual(log.of("answer")[0]["answer"], text)
+        self.assertEqual(log.of("api_request")[-1]["purpose"], "ask")
+
+    def test_ask_with_no_question_asks_for_a_briefing(self):
+        eng, _, _, _ = make_engine()
+        ok, text = eng.ask("  ")
+        self.assertTrue(ok)
+        self.assertIn("anything I should be concerned about", text)
+
+    def test_ask_failures_are_reported_not_raised(self):
+        eng, log, _, _ = make_engine()
+        eng.handle_delta(report("FAKE_ERROR"))  # the last report now makes the fake model raise
+        ok, text = eng.ask("status?")
+        self.assertFalse(ok)
+        self.assertIn("model call failed", text)
+        self.assertFalse(eng.state.stopped)
+        eng.stop("/stop")
+        self.assertEqual(eng.ask("status?"), (False, "the run has stopped"))
+
+    def test_ask_respects_the_spend_ceiling(self):
+        eng, _, _, _ = make_engine(profile(spend_ceiling_usd=0.000001))
+        eng.state.spend = 1.0
+        ok, text = eng.ask("status?")
+        self.assertFalse(ok)
+        self.assertIn("spend ceiling", text)
+
     def test_empty_never_block_list_refuses_to_start(self):
         with self.assertRaises(RuntimeError):
             make_engine(helper=FakeHelper(never_block_list=[]))

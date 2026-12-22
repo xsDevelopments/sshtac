@@ -56,7 +56,7 @@ SNAPSHOT_TITLES = (
     ("timers", "Enabled timers"),
     ("cron", "Cron files"),
     ("failed_units", "Units already failed"),
-    ("logins", "Logins on record (not proof that they were authorised)"),
+    ("logins", "Successful logins on record, from any time (not proof that they were authorised)"),
     ("sudo_users", "Users that have used sudo"),
     ("outbound", "Outbound destinations seen before"),
 )

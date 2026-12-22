@@ -42,7 +42,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 # Paths. Module constants, not env vars: tests patch them, and nothing a caller
 # sends can move them.
@@ -699,8 +699,10 @@ def listeners(ss_text: str, eph: tuple[int, int]) -> list[str]:
 
 
 def login_counts(last_text: str) -> list[str]:
-    """`last -w -i` lines -> "root from 192.0.2.1 x12", most frequent first."""
+    """`last -w -i -F` lines -> "root from 192.0.2.1 x12 (last 2026-12-16)", the
+    latest login first. `last` lists only logins that succeeded, newest first."""
     seen: Counter[tuple[str, str]] = Counter()
+    latest: dict[tuple[str, str], str] = {}
     for line in last_text.splitlines():
         cols = line.split()
         if len(cols) < 3 or cols[0] in ("reboot", "shutdown", "runlevel"):
@@ -710,8 +712,16 @@ def login_counts(last_text: str) -> list[str]:
         except ValueError:
             continue
         if not ip.is_unspecified:
-            seen[(cols[0], str(ip))] += 1
-    return [f"{user} from {ip} x{n}" for (user, ip), n in seen.most_common()]
+            key = (cols[0], str(ip))
+            seen[key] += 1
+            try:  # Wed Dec 16 09:01:02 2026
+                day = time.strptime(" ".join(cols[4:8]), "%b %d %H:%M:%S %Y")
+                latest[key] = max(latest.get(key, ""), time.strftime("%Y-%m-%d", day))
+            except ValueError:
+                pass
+    order = sorted(seen, key=lambda k: (latest.get(k, ""), seen[k]), reverse=True)
+    return [f"{user} from {ip} x{seen[user, ip]}" + (f" (last {latest[user, ip]})" if (user, ip) in latest else "")
+            for user, ip in order]
 
 
 def snapshot() -> list[str]:
@@ -734,7 +744,7 @@ def snapshot() -> list[str]:
         return listeners(p.stdout, (lo, hi)) if p.returncode == 0 else _lines(p)
 
     def logins() -> list[str]:
-        p = run([tool("last"), "-w", "-i", "-n", "1000"])
+        p = run([tool("last"), "-w", "-i", "-F", "-n", "1000"])
         return login_counts(p.stdout) if p.returncode == 0 else _lines(p)
 
     def cron() -> list[str]:

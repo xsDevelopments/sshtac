@@ -15,6 +15,8 @@
     sshtac review [LOGS...|--all] replay proposed commands through the current policy and list
                                   where it disagrees with the AI's risk label (default: all logs)
     sshtac watch profiles         list watch-mode profiles
+    sshtac watch start --profile NAME [--session S | --all]
+                                  start watch mode in running sessions without the form
     sshtac watch --replay DIR --profile NAME [--fake-model] [--host H] [--json]
                                   run watch mode's decision loop on recorded delta reports
     sshtac runs [list]            watch-mode run summaries
@@ -25,7 +27,7 @@
                                   build or update HOST's behaviour summary for watch mode, and
                                   approve it (no HOST: list them; --show: print one)
 
-Watch mode itself starts from inside a session: F9 (or /watch [profile] in the chat).
+Watch mode can also be started from inside a session: F9 (or /watch [profile] in the chat).
 
 Internal (used by panes and key bindings):
     sshtac core|exec --session S
@@ -34,7 +36,7 @@ Internal (used by panes and key bindings):
     sshtac approve [--auto]|reject|edit --session S [--window W]
     sshtac _ssh | _shell
     sshtac _watch-key open|pause|stop --session S [--profile P]
-    sshtac _watch-engine --session S [--profile P] | _watch-diag | _watch-log
+    sshtac _watch-engine --session S [--profile P [--start]] | _watch-diag | _watch-log
 """
 
 from __future__ import annotations
@@ -84,12 +86,15 @@ def _parser() -> argparse.ArgumentParser:
     we = sub.add_parser("_watch-engine")
     we.add_argument("--session", required=True)
     we.add_argument("--profile")
+    we.add_argument("--start", action="store_true")
     sub.add_parser("_watch-diag")
     sub.add_parser("_watch-log")
     w = sub.add_parser("watch")
-    w.add_argument("what", nargs="?", choices=["profiles"])
+    w.add_argument("what", nargs="?", choices=["profiles", "start"])
     w.add_argument("--replay", metavar="DIR")
-    w.add_argument("--profile", default="bedding-in")
+    w.add_argument("--profile")
+    w.add_argument("--session")
+    w.add_argument("--all", action="store_true")
     w.add_argument("--fake-model", action="store_true")
     w.add_argument("--host", default="replay.invalid")
     w.add_argument("--json", action="store_true")
@@ -313,6 +318,36 @@ def _review_cmd(args) -> int:
     return 0
 
 
+def _watch_start(args) -> int:
+    from sshtac import config
+    from sshtac.tmuxctl import Tmux
+    from sshtac.watch import app
+    from sshtac.watch import profile as P
+
+    if not args.profile:  # it may act on its own, so never guess which one
+        print("sshtac: say which profile: sshtac watch start --profile NAME", file=sys.stderr)
+        return 2
+    try:
+        P.load(args.profile)
+        cfg = _load_config(args.socket)
+    except (P.ProfileError, config.ConfigError) as e:
+        print(f"sshtac: {e}", file=sys.stderr)
+        return 1
+    tmux = Tmux(cfg.tmux_socket)
+    known = [s for s in tmux.list_sessions() if tmux.get_option(s, "@sshtac_session")]
+    if args.all:
+        if not known:
+            print("sshtac: no sshtac session is running", file=sys.stderr)
+            return 1
+        sessions = known
+    else:
+        sessions = [_resolve_session(tmux, args.session)]
+        if sessions[0] not in known:
+            print(f"sshtac: no session {sessions[0]}", file=sys.stderr)
+            return 1
+    return app.start_all(sessions, cfg, args.profile)
+
+
 def _watch_cmd(args) -> int:
     from sshtac.watch import profile as P
 
@@ -325,15 +360,17 @@ def _watch_cmd(args) -> int:
                 print(f"{name:<16} INVALID: {e}")
         print(f"\nyour profiles: {P.profiles_dir()}  (built-in examples are used when no file of that name is there)")
         return 0
+    if args.what == "start":
+        return _watch_start(args)
     if not args.replay:
         print("sshtac: watch mode starts inside a session with F9 (or /watch in the chat).\n"
-              "Here: sshtac watch profiles | sshtac watch --replay DIR --profile NAME [--fake-model]", file=sys.stderr)
+              "Here: sshtac watch profiles | sshtac watch start --profile NAME [--all] | sshtac watch --replay DIR --profile NAME [--fake-model]", file=sys.stderr)
         return 2
     from sshtac.watch.replay import replay, summary_json
     from sshtac.watch.runs import format_summary
 
     try:
-        prof = P.load(args.profile)
+        prof = P.load(args.profile or "bedding-in")
     except P.ProfileError as e:
         print(f"sshtac: {e}", file=sys.stderr)
         return 1
@@ -581,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "_watch-engine":
         from sshtac.watch import app
 
-        return app.engine_main(args.session, cfg, args.profile)
+        return app.engine_main(args.session, cfg, args.profile, args.start)
     if args.cmd == "_watch-diag":
         from sshtac.watch import app
 
